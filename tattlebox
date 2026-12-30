@@ -16,7 +16,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 BOX = Path(__file__).resolve().parent / "box"
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "tattlebox"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "tattlebox"
@@ -406,7 +406,7 @@ def current_versions():
         found.append(read_versions((CONFIG / "versions.json").read_text()))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
-    return max(found, key=lambda versions: versions["released"])
+    return max(reversed(found), key=lambda versions: versions["released"])  # on a tie, the fetched one
 
 
 def fetch_versions():
