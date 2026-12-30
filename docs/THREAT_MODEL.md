@@ -23,8 +23,11 @@ For code you believe is actively malicious, use a virtual machine.
   are visible. `node_modules`, `.venv`, `venv` and `.git` are not searched.
 - **Project files can run code later.** The agent can edit a Makefile or `package.json` that you then run,
   or create a git repository in a subfolder. The summary flags common cases, not all. Review changes.
-- **Box settings are shared between projects.** Chats are stored per project, but Claude's login, settings
-  and prompt history inside the box are common to all of them.
+- **A project can affect its own future sessions.** Claude's settings, memory and chats are kept per project,
+  so a bad project cannot reach another one, but what it plants for itself persists. Delete that project's
+  `tattlebox-home-...` Podman volume to start clean.
+- **All projects use one login.** It is passed into every box and never read back from one. It is long-lived
+  (a year for subscriptions), so a stolen one matters: revoke it in your Claude account if in doubt.
 - **The box is not anonymous.** The agent can see hardware details such as the CPU model and kernel
   version, and sites it contacts see your public IP address.
 - **File changes are found by size, time and mode.** An agent that restores all three can hide an edit.

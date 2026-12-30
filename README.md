@@ -28,6 +28,7 @@ The first run sets up the box, which takes a few minutes. You log in to Claude o
 ## What you get
 
 - **Your files stay yours.** Claude sees one folder. `.env` files and private keys in it look empty.
+- **Projects can't reach each other.** Each has its own Claude settings, memory and chats.
 - **A guarded door.** Only Claude's own sites are reachable. You get one question about anything else.
 - **Safe commits.** Claude commits to a copy of your repository, and you choose whether to keep them.
   Git hooks and settings it plants are left behind.
@@ -60,6 +61,7 @@ tattlebox shell      a plain shell in the box
 tattlebox receipt    details of the last session (add "share" for a version to paste)
 tattlebox doctor     test that the box really holds
 tattlebox update     get the latest Claude Code
+tattlebox login      log in again, or with a different account
 tattlebox forget     forget what you allowed in this folder
 ```
 

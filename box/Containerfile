@@ -11,5 +11,7 @@ COPY proxy.py /opt/tattlebox/proxy.py
 USER dev
 ENV PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin CLAUDE_CONFIG_DIR=/home/dev/.claude
 ARG UPDATED=""
-RUN mkdir -p /home/dev/.claude/projects && echo "$UPDATED" && curl -fsSL https://claude.ai/install.sh | bash
+RUN mkdir -p /home/dev/.claude && echo "$UPDATED" && curl -fsSL https://claude.ai/install.sh | bash
+# The login arrives with each session, so skip the welcome screens. New projects start from this file.
+RUN echo '{"hasCompletedOnboarding": true}' > /home/dev/.claude/.claude.json
 WORKDIR /work

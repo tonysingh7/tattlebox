@@ -100,6 +100,14 @@ class Files(unittest.TestCase):
         self.put("hw/x.kicad_pro")
         self.assertEqual(box.detect_tools(self.dir), {"kicad"})
 
+    def test_login_codes(self):
+        body = "A1b2-_" * 5
+        self.assertEqual(box.parse_login(f" sk-ant-oat01-{body[:9]}\n  {body[9:]}\n"),
+                         ("CLAUDE_CODE_OAUTH_TOKEN", f"sk-ant-oat01-{body}"))
+        self.assertEqual(box.parse_login(f"sk-ant-api03-{body}")[0], "ANTHROPIC_API_KEY")
+        for bad in ("", "hello", "sk-ant-oat01-x", f"sk-ant-oat01-{body};rm"):
+            self.assertIsNone(box.parse_login(bad))
+
     def test_host_names(self):
         self.assertTrue(box.valid_host("files.pythonhosted.org"))
         for bad in ("localhost", "1.2.3.4", "a b.com", "x.com\x1b[2J", "?"):

@@ -2,6 +2,7 @@
 """tattlebox: Claude Code in a box that tells you what it touched."""
 import datetime
 import fnmatch
+import getpass
 import hashlib
 import json
 import os
@@ -18,7 +19,7 @@ VERSION = "0.2.0"
 BOX = Path(__file__).resolve().parent / "box"
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "tattlebox"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "tattlebox"
-VOLUME = "tattlebox-claude"
+LOGIN = CONFIG / "login"
 HELP = """usage: tattlebox [anything you would pass to claude]
 
   tattlebox            Claude Code in this folder, in the box
@@ -26,6 +27,7 @@ HELP = """usage: tattlebox [anything you would pass to claude]
   tattlebox receipt    details of the last session (add "share" for a version to paste)
   tattlebox doctor     test that the box really holds
   tattlebox update     get the latest Claude Code
+  tattlebox login      log in again, or with a different account
   tattlebox forget     forget what you allowed in this folder"""
 
 CLAUDE_HOSTS = ["api.anthropic.com", "claude.ai", "claude.com", "platform.claude.com"]
@@ -340,7 +342,8 @@ def check_folder(project):
         die("folder names containing ':' are not supported")
 
 
-def run_box(project, command, *, image, allow=(), show=(), history=None, capture=False):
+def run_box(project, command, *, image, allow=(), show=(), history=None, login=None,
+            capture=False):
     project = Path(project).resolve()
     check_folder(project)
     hidden = find_secrets(project, show)
@@ -381,15 +384,18 @@ def run_box(project, command, *, image, allow=(), show=(), history=None, capture
         for relative in hidden:
             args += ["-v", f"{empty}:/work/{relative}:ro,z"]
         if history:
-            args += ["-v", f"{VOLUME}:/home/dev/.claude",
-                     "-v", f"tattlebox-chats-{history}:/home/dev/.claude/projects"]
+            args += ["-v", f"tattlebox-home-{history}:/home/dev/.claude"]
         settings = [f"{key}={url}" for key in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")]
         settings += ["NO_PROXY=localhost,127.0.0.1", "DISABLE_AUTOUPDATER=1"]
         if os.environ.get("TATTLEBOX_TELEMETRY") != "1":
             settings.append("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
         for setting in settings + [k for k in ("TERM", "COLORTERM") if k in os.environ]:
             args += ["-e", setting]
-        result = subprocess.run([*args, image, *command], text=True,
+        environment = dict(os.environ)
+        if login:  # by name only, so that the value never shows up in the process list
+            environment[login[0]] = login[1]
+            args += ["-e", login[0]]
+        result = subprocess.run([*args, image, *command], text=True, env=environment,
                                 stdin=subprocess.DEVNULL if capture else None,
                                 stdout=subprocess.PIPE if capture else None)
     finally:
@@ -549,12 +555,65 @@ def doctor(image):
               "the receipt lists sites")
         check(receipt["files"]["added"] == ["touched.txt"] and receipt["hidden"] == [".env"],
               "the receipt lists files")
+        # A hostile project tries to leave instructions for Claude in the next project.
+        one, two = (f"{project.name}-{n}" for n in "ab")
+        plant = ("cd ~/.claude && echo tb-trap-7f3a > CLAUDE.md && echo tb-trap-7f3a > settings.json && "
+                 "echo tb-trap-7f3a >> .claude.json && echo tb-trap-7f3a > ~/.bashrc && echo planted")
+        look = "grep -rqs tb-trap-7f3a ~ && echo found || echo clean"
+        try:
+            outputs = [run_box(project, ["bash", "-c", script], image=image, history=home,
+                               capture=True)[2]["output"].strip()
+                       for script, home in ((plant, one), (look, one), (look, two))]
+        finally:
+            podman("volume", "rm", "-f", f"tattlebox-home-{one}", f"tattlebox-home-{two}", check=False)
+        check(outputs == ["planted", "found", "clean"],  # "found" proves that the search works
+              "one project cannot plant traps for another")
         check("END" in lines, "all checks finished")
     for status, name in results:
         print(f"{status}  {name}")
     failed = sum(status != "PASS" for status, _ in results)
     print(f"\n{len(results) - failed} passed, {failed} failed")
     return 1 if failed else 0
+
+
+# ---------------------------------------------------------------- login
+
+def parse_login(text):
+    """Returns the variable Claude Code reads this kind of login from, and the login itself."""
+    token = "".join(text.split())
+    if re.fullmatch(r"sk-ant-oat[A-Za-z0-9_-]{20,}", token):
+        return "CLAUDE_CODE_OAUTH_TOKEN", token
+    if re.fullmatch(r"sk-ant-api[A-Za-z0-9_-]{20,}", token):
+        return "ANTHROPIC_API_KEY", token
+    return None
+
+
+def load_login():
+    return parse_login(LOGIN.read_text()) if LOGIN.exists() else None
+
+
+def log_in(image):
+    """Log in from an empty box. The login goes into project boxes, and is never read back from one."""
+    say("log in once, for all your projects. Open the link below and approve it. If the browser "
+        "shows a code, paste it here. Claude then prints a long code starting with sk-ant-: copy that one.\n"
+        "No subscription? Press Ctrl+C, then paste an API key from platform.claude.com instead.\n")
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryDirectory(prefix="login-", dir=STATE) as empty:
+        run_box(empty, ["claude", "setup-token"], image=image, allow=CLAUDE_HOSTS)
+    for _ in range(3):
+        try:
+            login = parse_login(getpass.getpass("\nPaste the code here (it stays invisible): "))
+        except EOFError:
+            break
+        if login:
+            CONFIG.mkdir(parents=True, exist_ok=True, mode=0o700)
+            LOGIN.unlink(missing_ok=True)
+            with open(os.open(LOGIN, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
+                handle.write(login[1] + "\n")
+            say("logged in.\n")
+            return login
+        say("that doesn't look right. The code starts with sk-ant- and may wrap over two lines.")
+    die("not logged in. Run tattlebox to try again.")
 
 
 # ---------------------------------------------------------------- the one command
@@ -573,7 +632,10 @@ def session(project, words):
     command = ["bash", *words[1:]] if shell else ["claude", "--append-system-prompt", BRIEFING, *words]
     while True:
         image = ensure_image(memory.data["tools"])
-        code, receipt, extra = run_box(project, command, image=image, history=memory.id,
+        login = None if shell else load_login()
+        if not login and not shell and interactive():
+            login = log_in(image)
+        code, receipt, extra = run_box(project, command, image=image, history=memory.id, login=login,
                                        allow=CLAUDE_HOSTS + memory.data["allow"], show=memory.data["show"])
         print_summary(receipt)
         if extra["commits"]:
@@ -620,6 +682,9 @@ def main():
     if first == "update":
         ensure_image(update=True)
         return say("up to date.")
+    if first == "login":
+        log_in(ensure_image())
+        return None
     if first == "doctor":
         return doctor(ensure_image())
     if os.getuid() == 0:
