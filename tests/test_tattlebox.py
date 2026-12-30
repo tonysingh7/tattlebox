@@ -125,6 +125,15 @@ class Files(unittest.TestCase):
         self.assertEqual([(r["status"], r["host"], r["connections"], r["sent"]) for r in rows],
                          [("allowed", "a.com", 2, 10), ("blocked", "b.com", 1, 5)])
 
+    def test_every_block_reason_is_kept(self):
+        entry = {"host": "a.com", "sent": 0, "received": 0}
+        self.put("log", "\n".join(json.dumps({**entry, "blocked": why}) for why in ("one", "two")))
+        self.assertEqual({r["reason"] for r in box.summarize(self.dir / "log")}, {"one", "two"})
+
+    def test_secret_values(self):
+        self.put(".env", "MODE=development\nTOKEN=abcd1234efgh5678ij\nURL=short\n")
+        self.assertEqual(box.secret_values(self.dir, [".env"]), ["abcd1234efgh5678ij"])
+
     def test_terminal_escapes_are_removed(self):
         self.assertEqual(box.clean_text("a\x1b[2Jb\n"), "a?[2Jb?")
 

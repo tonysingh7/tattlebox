@@ -1,7 +1,9 @@
 """Allowlisting, logging HTTPS proxy. Standard library only.
 
 Accepts CONNECT to port 443 on allowed hostnames, refuses everything else, and
-writes one JSON line per connection. It never decrypts traffic.
+writes one JSON line per connection. Traffic to Claude's API is opened here, on this
+computer, to record what kind of requests are made and to stop hidden secrets from
+leaving. It is then sent on unchanged. Everything else stays encrypted.
 """
 import asyncio
 import ipaddress
@@ -9,9 +11,14 @@ import json
 import os
 import signal
 import socket
+import ssl
+import subprocess
 import sys
 import time
+import zlib
 
+INSPECT = "api.anthropic.com"
+MAX_REQUEST = 64 * 1024 * 1024
 NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
@@ -76,9 +83,124 @@ async def read_hello(reader):
     return raw, server_name(message)
 
 
+def make_certificate(directory):
+    """A throwaway certificate for this session. The key never leaves this container."""
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                    "-nodes", "-days", "30", "-subj", "/CN=tattlebox session", "-keyout", "/tmp/key",
+                    "-out", "/tmp/cert", "-addext", f"subjectAltName=DNS:{INSPECT}"],
+                   check=True, capture_output=True)
+    with open("/tmp/cert") as source, open(os.path.join(directory, "ca.pem"), "w") as target:
+        target.write(source.read())
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain("/tmp/cert", "/tmp/key")
+    context.set_alpn_protocols(["http/1.1"])
+    return context
+
+
+class Opened:
+    """The box's side of an inspected connection: TLS that ends here."""
+
+    def __init__(self, context, reader, writer, hello):
+        self.reader, self.writer, self.buffer = reader, writer, b""
+        self.incoming, self.outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        self.incoming.write(hello)
+        self.tls = context.wrap_bio(self.incoming, self.outgoing, server_side=True)
+
+    async def step(self, action, *args):
+        while True:
+            try:
+                result = action(*args)
+            except ssl.SSLWantReadError:
+                await self.push()
+                data = await self.reader.read(65536)
+                if not data:
+                    raise asyncio.IncompleteReadError(b"", None)
+                self.incoming.write(data)
+                continue
+            await self.push()
+            return result
+
+    async def push(self):
+        self.writer.write(self.outgoing.read())
+        await self.writer.drain()
+
+    async def more(self):
+        data = await self.step(self.tls.read, 65536)
+        if not data:
+            raise asyncio.IncompleteReadError(b"", None)
+        self.buffer += data
+
+    async def until(self, mark, limit):
+        while mark not in self.buffer:
+            if len(self.buffer) > limit:
+                raise ValueError("request too large")
+            await self.more()
+        return self.take(self.buffer.index(mark) + len(mark))
+
+    async def exactly(self, size):
+        if size > MAX_REQUEST:
+            raise ValueError("request too large")
+        parts, have = [self.buffer], len(self.buffer)
+        while have < size:
+            self.buffer = b""
+            await self.more()
+            parts.append(self.buffer)
+            have += len(self.buffer)
+        self.buffer = b"".join(parts)
+        return self.take(size)
+
+    def take(self, size):
+        data, self.buffer = self.buffer[:size], self.buffer[size:]
+        return data
+
+    async def request(self):
+        """One whole HTTP request: (raw bytes, method, path, body)."""
+        head = await self.until(b"\r\n\r\n", 131072)
+        first, *lines = head[:-4].decode("latin-1").split("\r\n")
+        method, target, version = first.split(" ")
+        pairs = [line.split(":", 1) for line in lines]
+        headers = {name.strip().lower(): value.strip().lower() for name, value in pairs}
+        lengths = [name for name, _ in pairs if name.strip().lower() in ("content-length", "transfer-encoding")]
+        if version != "HTTP/1.1" or len(lengths) > 1 or "upgrade" in headers:
+            raise ValueError("unsupported request")
+        raw = body = b""
+        if "transfer-encoding" in headers:
+            if headers["transfer-encoding"] != "chunked":
+                raise ValueError("unsupported request")
+            raws, bodies, total = [], [], 0
+            while True:
+                line = await self.until(b"\r\n", 1024)
+                size = int(line.split(b";")[0], 16)
+                total += size
+                if size < 0 or total > MAX_REQUEST:
+                    raise ValueError("request too large")
+                chunk = await self.exactly(size + 2)
+                raws += [line, chunk]
+                bodies.append(chunk[:-2])
+                if size == 0:
+                    if chunk != b"\r\n":
+                        raise ValueError("unsupported request")
+                    break
+            raw, body = b"".join(raws), b"".join(bodies)
+        elif "content-length" in headers:
+            if not headers["content-length"].isdigit():
+                raise ValueError("unsupported request")
+            raw = body = await self.exactly(int(headers["content-length"]))
+        encoding = headers.get("content-encoding", "identity")
+        if encoding == "gzip":
+            unzip = zlib.decompressobj(31)
+            body = unzip.decompress(body, MAX_REQUEST)
+            if unzip.unconsumed_tail or unzip.unused_data:
+                raise ValueError("request too large")
+        elif encoding != "identity":
+            raise ValueError("unsupported request")
+        return head + raw, method[:10], target.split("?")[0][:100], body
+
+
 class Proxy:
-    def __init__(self, patterns, log_path):
+    def __init__(self, patterns, log_path, context=None, secrets=(), keep=None):
         self.patterns = patterns
+        self.context, self.secrets, self.keep, self.kept = context, secrets, keep, 0
         self.log = open(log_path, "a", buffering=1)
         self.entries = {}
 
@@ -124,10 +246,13 @@ class Proxy:
             addresses = [i[4][0] for i in infos if is_public(i[4][0])]
             if not addresses:
                 return await self.refuse(writer, entry, "resolves to a private address")
+            inspect = self.context and entry["host"] == INSPECT
             for address in addresses:
                 try:
                     up_reader, upstream = await asyncio.wait_for(
-                        asyncio.open_connection(address, 443), 10)
+                        asyncio.open_connection(
+                            address, 443, **({"ssl": ssl.create_default_context(),
+                                              "server_hostname": INSPECT} if inspect else {})), 10)
                     break
                 except (OSError, asyncio.TimeoutError):
                     continue
@@ -141,11 +266,14 @@ class Proxy:
             if name != entry["host"]:
                 entry["blocked"] = "the encrypted request was for a different site"
                 return
+            if inspect:
+                return await self.inspect(Opened(self.context, reader, writer, hello),
+                                          up_reader, upstream, entry)
             upstream.write(hello)
             entry["sent"] = len(hello)
             await asyncio.gather(self.pump(reader, upstream, entry, "sent"),
                                  self.pump(up_reader, writer, entry, "received"))
-        except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError,
+        except (OSError, ValueError, zlib.error, asyncio.TimeoutError, asyncio.IncompleteReadError,
                 asyncio.LimitOverrunError) as error:
             entry["error"] = type(error).__name__
         finally:
@@ -155,6 +283,47 @@ class Proxy:
             for stream in (writer, upstream):
                 if stream:
                     stream.close()
+
+    async def inspect(self, box, up_reader, upstream, entry):
+        await asyncio.wait_for(box.step(box.tls.do_handshake), 15)
+        entry["requests"] = {}
+
+        async def replies():
+            while data := await up_reader.read(65536):
+                entry["received"] += len(data)
+                await box.step(box.tls.write, data)
+
+        async def requests():
+            while True:
+                raw, method, path, body = await box.request()
+                if any(secret in raw or secret in body for secret in self.secrets):
+                    entry["blocked"] = "it contained a secret from a hidden file"
+                    text = b'{"type":"error","error":{"type":"permission_error","message":"tattlebox stopped this: it contains a secret from a hidden file"}}'
+                    await box.step(box.tls.write, b"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n"
+                                   b"Connection: close\r\nContent-Length: %d\r\n\r\n" % len(text) + text)
+                    return
+                kind = f"{method} {path}"
+                if kind in entry["requests"] or len(entry["requests"]) < 40:
+                    row = entry["requests"].setdefault(kind, [0, 0])
+                    row[0] += 1
+                    row[1] += len(raw)
+                if self.keep and self.kept < 500:
+                    self.kept += 1
+                    with open(os.path.join(self.keep, f"{self.kept:03}"), "wb") as handle:
+                        handle.write(kind.encode() + b"\n\n" + body)
+                entry["sent"] += len(raw)
+                upstream.write(raw)
+                await upstream.drain()
+
+        tasks = [asyncio.create_task(replies()), asyncio.create_task(requests())]
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def flush(self):
         for entry in list(self.entries.values()):
@@ -166,7 +335,13 @@ class Proxy:
 async def main():
     patterns = [p for p in os.environ.get("TATTLEBOX_ALLOW", "").split(",") if p]
     directory = sys.argv[1]
-    proxy = Proxy(patterns, os.path.join(directory, "connections.jsonl"))
+    with open("/secrets", "rb") as handle:
+        secrets = [line for line in handle.read().split(b"\n") if line]
+    keep = os.path.join(directory, "sent") if os.environ.get("TATTLEBOX_KEEP") == "1" else None
+    if keep:
+        os.mkdir(keep)
+    proxy = Proxy(patterns, os.path.join(directory, "connections.jsonl"), make_certificate(directory),
+                  secrets, keep)
     server = await asyncio.start_server(proxy.handle, "0.0.0.0", 3128)
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

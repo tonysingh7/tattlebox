@@ -5,6 +5,7 @@ RUN dnf install -y --setopt=install_weak_deps=False \
 ARG TOOLS=""
 RUN --mount=type=cache,target=/var/cache/libdnf5 \
     [ -z "$TOOLS" ] || dnf install -y --setopt=install_weak_deps=False --setopt=keepcache=True $TOOLS
+RUN dnf install -y openssl && dnf clean all
 RUN useradd -m -u 1000 dev && mkdir /request
 COPY need /usr/local/bin/need
 COPY proxy.py /opt/tattlebox/proxy.py

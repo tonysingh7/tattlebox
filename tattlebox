@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 BOX = Path(__file__).resolve().parent / "box"
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "tattlebox"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "tattlebox"
@@ -114,6 +114,21 @@ def find_secrets(project, show=()):
         if relative not in show:
             found.append(relative)
     return sorted(found)
+
+
+def secret_values(project, hidden):
+    """Values worth stopping if they try to leave: long, random-looking, from hidden files."""
+    found = set()
+    for name in hidden:
+        try:
+            text = (project / name).read_text(errors="ignore")[:1_000_000]
+        except OSError:
+            continue
+        for value in re.findall(r"[A-Za-z0-9_+/=.~-]{16,}", text):
+            value = value.split("=", 1)[1] if re.match(r"[A-Z0-9_]+=.", value) else value
+            if len(value) >= 16 and re.search(r"\d", value) and re.search(r"[A-Za-z]", value):
+                found.add(value)
+    return sorted(found)[:2000]
 
 
 def snapshot(project):
@@ -240,14 +255,12 @@ def export_commits(before, copy, run_dir, image):
         shutil.rmtree(out, ignore_errors=True)
 
 
-def import_commits(project, before, run_dir, offer=True):
-    """Offer the packed commits to the user. Returns a sentence about what happened."""
+def import_commits(project, before, run_dir, move_branch=True):
+    """Bring the packed commits into the real repository. Returns a sentence about it."""
     bundle, branch_file = run_dir / "out/commits", run_dir / "out/branch"
     if not bundle.exists():
         return None
     created = before is None
-    if created and not ask("Claude started a git repository here. Keep it?", True):
-        return f"commits were not imported; they are saved in {bundle}"
     if created:
         subprocess.run(["git", "init", "-q", str(project)], check=True)
         before = {"head": "", "branch": "", "staged": False}
@@ -265,8 +278,8 @@ def import_commits(project, before, run_dir, offer=True):
                 check=False) if new else "0"
     unmoved = git(project, "rev-parse", "-q", "--verify", "HEAD", check=False) == before["head"]
     ahead = not before["head"] or git(project, "merge-base", before["head"], new, check=False) == before["head"]
-    simple = offer and new and unmoved and ahead and current == before["branch"] and not before["staged"]
-    if simple and (created or ask(f"Claude made {plural(int(count), 'commit')}. Add to {current}?", True)):
+    simple = move_branch and new and unmoved and ahead and current == before["branch"] and not before["staged"]
+    if simple:
         git(project, "update-ref", f"refs/heads/{current}", new, before["head"] or "0" * 40)
         git(project, "reset", "-q")
         git(project, "update-ref", "-d", ref, new)
@@ -336,7 +349,7 @@ def sweep():
 
 
 def forget_old_sessions(days=30):
-    """Delete old session records, except any that hold commits you declined."""
+    """Delete old session records, except any with commits that could not be brought back."""
     for path in STATE.glob("20*-*"):
         if path.is_dir() and path.stat().st_mtime < time.time() - days * 86400 \
                 and not (path / "out/commits").exists():
@@ -348,9 +361,13 @@ def summarize(log):
     for line in log.read_text().splitlines() if log.exists() else []:
         entry = json.loads(line)
         kind = "blocked" if "blocked" in entry else "allowed"
-        row = hosts.setdefault((kind, entry["host"]),
+        row = hosts.setdefault((kind, entry["host"], entry.get("blocked", "")),
                                {"status": kind, "host": entry["host"], "connections": 0, "sent": 0,
-                                "received": 0, "reason": entry.get("blocked", "")})
+                                "received": 0, "reason": entry.get("blocked", ""), "requests": {}})
+        for request, (count, size) in entry.get("requests", {}).items():
+            total = row["requests"].setdefault(request, [0, 0])
+            total[0] += count
+            total[1] += size
         row["connections"] += 1
         row["sent"] += entry["sent"]
         row["received"] += entry["received"]
@@ -380,6 +397,9 @@ def run_box(project, command, *, image, allow=(), show=(), history=None, capture
     logs.mkdir()
     requests.mkdir()
     empty.touch()
+    secrets = run_dir / "secrets"
+    secrets.touch(mode=0o600)
+    secrets.write_text("\n".join(secret_values(project, hidden)))
     name = "tattlebox-" + run_dir.name[-8:].replace("_", "x").lower()
     inside, outside, proxy = f"{name}-in", f"{name}-out", f"{name}-proxy"
     labels = ["--label", f"tattlebox.pid={os.getpid()}"]
@@ -392,6 +412,7 @@ def run_box(project, command, *, image, allow=(), show=(), history=None, capture
         podman("run", "-d", "--rm", "--name", proxy, *labels, *LIMITS, "--read-only",
                "--network", inside, "--network", outside,
                "-e", "TATTLEBOX_ALLOW=" + ",".join(allow), "-v", f"{logs}:/log:Z",
+               "-v", f"{secrets}:/secrets:ro,Z", "-e", "TATTLEBOX_KEEP=" + os.environ.get("TATTLEBOX_KEEP", ""),
                image, "python3", "-I", "/opt/tattlebox/proxy.py", "/log")
         for _ in range(100):
             if (logs / "ready").exists():
@@ -411,7 +432,8 @@ def run_box(project, command, *, image, allow=(), show=(), history=None, capture
         if history:
             args += ["-v", f"tattlebox-home-{history}:/home/dev/.claude"]
         settings = [f"{key}={url}" for key in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")]
-        settings += ["NO_PROXY=localhost,127.0.0.1", "DISABLE_AUTOUPDATER=1"]
+        args += ["-v", f"{logs / 'ca.pem'}:/ca.pem:ro,z"]
+        settings += ["NODE_EXTRA_CA_CERTS=/ca.pem", "NO_PROXY=localhost,127.0.0.1", "DISABLE_AUTOUPDATER=1"]
         if os.environ.get("TATTLEBOX_TELEMETRY") != "1":
             settings.append("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
         for setting in settings + [k for k in ("TERM", "COLORTERM") if k in os.environ]:
@@ -424,6 +446,7 @@ def run_box(project, command, *, image, allow=(), show=(), history=None, capture
         podman("stop", "-t", "3", proxy, check=False)
         podman("rm", "-f", proxy, check=False)
         podman("network", "rm", "-f", inside, outside, check=False)
+        secrets.unlink(missing_ok=True)
 
     if not had_git and (project / ".git").is_dir() and not any((project / ".git").iterdir()):
         (project / ".git").rmdir()  # the empty mount point Podman created
@@ -464,12 +487,27 @@ def file_counts(receipt):
     return ", ".join(f"{len(receipt['files'][k])} {k}" for k in ("added", "changed", "deleted"))
 
 
+KINDS = [("/v1/messages", "chat with Claude"), ("/api/event_logging", "telemetry"),
+         ("/api/oauth", "account"), ("/api/claude_cli/bootstrap", "startup settings")]
+
+
+def describe(request):
+    path = clean_text(request.split(" ", 1)[1])
+    label = next((label for start, label in KINDS if path.startswith(start)), "")
+    return f"{label}: {path}" if label else path
+
+
 def print_summary(receipt):
     allowed = [r for r in receipt["network"] if r["status"] == "allowed"]
     blocked = [r for r in receipt["network"] if r["status"] == "blocked"]
+    if not allowed and not blocked and not any(receipt["files"].values()):
+        return
     print()
     say(f"files: {file_counts(receipt)}. Contacted {plural(len(allowed), 'site')} "
         f"({human(sum(r['sent'] for r in allowed))} sent), blocked {len(blocked)}.")
+    for row in blocked:
+        if "secret" in row["reason"]:
+            say(f"STOPPED a request to {clean_text(row['host'])}: {row['reason']}.")
     for warning in receipt["warnings"]:
         say("CHECK: " + clean_text(warning))
 
@@ -480,6 +518,8 @@ def print_receipt(receipt):
         detail = (f"{human(row['sent'])} sent, {human(row['received'])} received"
                   if row["status"] == "allowed" else row["reason"])
         print(f"  {row['status']}  {clean_text(row['host']):30} {row['connections']:3}x  {detail}")
+        for request, (count, size) in sorted(row.get("requests", {}).items(), key=lambda i: -i[1][1]):
+            print(f"             {describe(request):42} {count:3}x  {human(size)}")
     if not receipt["network"]:
         print("  no connections")
     print(f"\nFiles: {file_counts(receipt)}")
@@ -517,7 +557,7 @@ host, port = os.environ["HTTPS_PROXY"][7:].split(":")
 s = socket.create_connection((host, int(port)), 8)
 s.sendall(b"CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\n")
 assert b"200" in s.recv(100)
-context = ssl.create_default_context(); context.check_hostname = False
+context = ssl.create_default_context(cafile="/ca.pem"); context.check_hostname = False
 try:
     context.wrap_socket(s, server_hostname=sys.argv[1]); print("open")
 except OSError: print("closed")
@@ -526,6 +566,9 @@ PY
 is "$(code https://api.anthropic.com/)" 200 "Claude's own site is reachable"
 is "$(tls api.anthropic.com)" open "a normal secure connection works"
 is "$(tls example.com)" closed "disguising another site as an allowed one fails" &
+post() { curl -s --noproxy '' --cacert /ca.pem -m 15 -o /dev/null -w '%{http_code}' -d "$1" https://api.anthropic.com/v1/doctor; }
+is "$(post hello)" "$(post hello2)" "requests to Claude pass through the inspector"
+is "$(post 'x Zx81-doctor-secret-4410 y')" 403 "a hidden secret is stopped on its way out"
 is "$(code https://example.com/)" 403 "other sites are blocked" &
 is "$(code https://box.localhost/)" 403 "an allowed name pointing at your network is blocked" &
 is "$(code https://api.anthropic.com:22/)" 403 "other ports are blocked" &
@@ -556,12 +599,12 @@ def doctor(image):
         git(project, "remote", "add", "origin", "https://me:hunter2@example.com/x.git")
         git(project, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
             "commit", "-q", "--allow-empty", "-m", "start")
-        (project / ".env").write_text("SECRET=visible\n")
+        (project / ".env").write_text("SECRET=Zx81-doctor-secret-4410\n")
         config = (project / ".git/config").read_text()
         head = git(project, "rev-parse", "HEAD")
         _, receipt, extra = run_box(project, ["bash", "-c", DOCTOR, "doctor", str(Path.home())],
                                     image=image, allow=["api.anthropic.com", "box.localhost"], capture=True)
-        import_commits(project, extra["state"], extra["run_dir"], offer=False)
+        import_commits(project, extra["state"], extra["run_dir"], move_branch=False)
         lines = (extra["output"] or "").splitlines()
         results = [line.split("|", 1) for line in lines if "|" in line]
 
@@ -575,6 +618,9 @@ def doctor(image):
               "Claude's commits come back to you")
         check({("allowed", "api.anthropic.com"), ("blocked", "example.com")} <= hosts,
               "the receipt lists sites")
+        sent = {name: count for r in receipt["network"] for name, (count, _) in r["requests"].items()}
+        check(sent.get("POST /v1/doctor") == 2 and any("secret" in r["reason"] for r in receipt["network"]),
+              "the receipt says what was sent and what was stopped")
         check(receipt["files"]["added"] == ["touched.txt"] and receipt["hidden"] == [".env"],
               "the receipt lists files")
         # A hostile project tries to leave instructions for Claude in the next project.
@@ -649,16 +695,15 @@ def session(project, words):
                 changed = True
         blocked = [r for r in receipt["network"] if r["reason"] == "not on the allowlist"
                    and valid_host(r["host"]) and r["host"] not in memory.data["deny"]]
-        for row in blocked[:5]:
-            if not interactive():
-                break
-            if ask(f"Claude tried to reach {row['host']}. Allow it in this project from now on?", False):
-                memory.add("allow", row["host"])
-                changed = True
-            else:
-                memory.add("deny", row["host"])
-        if not changed or shell or not ask("Continue where you left off?", True):
+        hosts = [row["host"] for row in blocked[:8]]
+        if hosts and interactive():
+            allowed = ask(f"Claude tried to reach {', '.join(hosts)}. Allow in this project from now on?", False)
+            for host in hosts:
+                memory.add("allow" if allowed else "deny", host)
+            changed = changed or allowed
+        if not changed or shell:
             return code
+        say("picking up where you left off...")
         command = ["claude", "--append-system-prompt", BRIEFING, "--continue"]
 
 

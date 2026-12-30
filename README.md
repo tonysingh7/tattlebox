@@ -12,7 +12,7 @@ It can't see your other files, your keys or your home network. When you leave, i
 
 ```
 tattlebox: files: 1 added, 0 changed, 0 deleted. Contacted 0 sites (0 B sent), blocked 1.
-Claude tried to reach example.com. Allow it in this project from now on? [y/N]
+Claude tried to reach example.com. Allow in this project from now on? [y/N]
 ```
 
 ## Install
@@ -30,10 +30,12 @@ The first run sets up the box, which takes a few minutes. Claude asks you to log
 - **Your files stay yours.** Claude sees one folder. `.env` files and private keys in it look empty.
 - **Projects can't reach each other.** Each has its own Claude settings, memory and chats.
 - **A guarded door.** Only Claude's own sites are reachable. You get one question about anything else.
-- **Safe commits.** Claude commits to a copy of your repository, and you choose whether to keep them.
-  Git hooks and settings it plants are left behind.
+- **Safe commits.** Claude works on a copy of your git data. Its commits are brought back to your branch;
+  git hooks and settings it plants are left behind.
 - **Tools when needed.** Python and Node are included. KiCad and ARM compilers are offered when a project uses them.
-- **A receipt.** `tattlebox receipt` shows every site and file from the last session.
+- **A receipt.** `tattlebox receipt` shows the files changed, the sites contacted, and what kind of requests were
+  sent to Claude: chat, telemetry, account and so on.
+- **A leak stopper.** If a password from a hidden file turns up in a request to Claude, the request is stopped.
 
 This board was generated, checked and exported to Gerbers inside the box, with no sites contacted
 ([source](examples/led-board/board.py)):
@@ -51,7 +53,7 @@ It tries to escape, sneak data out, uncover secrets and tamper with git, then pr
 ## What it can't do
 
 Claude still has to talk to Anthropic, so **anything Claude reads in this project can be sent there**.
-tattlebox shows where data goes and how much, not what is inside. It doesn't cover the Claude desktop
+The leak stopper catches accidents, not a determined attacker who disguises a secret. It doesn't cover the Claude desktop
 or phone apps, and it can't flash USB devices. No sandbox is perfect: see the [threat model](docs/THREAT_MODEL.md).
 
 ## Everything else
@@ -65,7 +67,8 @@ tattlebox forget     forget what you allowed in this folder
 ```
 
 Claude Code's optional telemetry is off in the box. To see what it does, run
-`TATTLEBOX_TELEMETRY=1 tattlebox`, then `tattlebox receipt`.
+`TATTLEBOX_TELEMETRY=1 tattlebox`, then `tattlebox receipt`. Add `TATTLEBOX_KEEP=1` to also save the exact contents
+of every request in `~/.local/state/tattlebox`, for you to read. These include your chats.
 
 Session records are deleted after 30 days. Your answers are plain JSON in `~/.config/tattlebox/projects`. To let Claude read a hidden file, add its path to `show` there.
 
