@@ -42,6 +42,24 @@ This board was generated, checked and exported to Gerbers inside the box, with n
 
 <img src="docs/led-board.png" alt="3D render of a small circuit board with a two-pin header, a resistor and an LED" width="420">
 
+## Example: what does Claude Code send home?
+
+We ran a logged-out `claude -p "say hi"` (version 2.1.358) with its optional telemetry left on, and read the requests:
+
+| Sent to `api.anthropic.com` | Size | What was in it |
+|---|--:|---|
+| `POST /api/event_logging/v2/batch` | 240 KB | 122 usage events: features loaded, timings, memory use, a device ID and session ID, OS, kernel and chip type |
+| `GET /api/directory/server-urls` | 228 B | no body |
+
+We searched the events for the prompt, the folder path and the username, and found none of them. With telemetry off, which
+is tattlebox's default, the same command made no connections. This is one short run, not a full audit. Check it yourself:
+
+```sh
+TATTLEBOX_TELEMETRY=1 TATTLEBOX_KEEP=1 tattlebox -p "say hi"
+tattlebox receipt        # the summary
+ls -t ~/.local/state/tattlebox/*/log/sent    # the exact contents
+```
+
 ## Don't trust us, test it
 
 ```sh
