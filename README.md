@@ -23,7 +23,7 @@ Linux, with Podman, Python 3 and git. No sudo and no background service.
 git clone https://github.com/tonysingh7/tattlebox && cd tattlebox && ./install.sh
 ```
 
-The first run sets up the box, which takes a few minutes. You log in to Claude once.
+The first run sets up the box, which takes a few minutes. Claude asks you to log in once per project, on its own login screen; tattlebox never handles your login.
 
 ## What you get
 
@@ -61,7 +61,6 @@ tattlebox shell      a plain shell in the box
 tattlebox receipt    details of the last session (add "share" for a version to paste)
 tattlebox doctor     test that the box really holds
 tattlebox update     get the latest Claude Code
-tattlebox login      log in again, or with a different account
 tattlebox forget     forget what you allowed in this folder
 ```
 
@@ -80,5 +79,8 @@ Session records are deleted after 30 days. Your answers are plain JSON in `~/.co
 
 **Credits:** designed and directed by Harsimranjeet Singh, with code written by Claude (Anthropic) in Claude Code.
 Review it with that in mind; independent security reviews are very welcome.
+
+**Status:** early release. The checks run on Fedora and Ubuntu (Intel and ARM). A long logged-in session has not been
+tested yet, so please report what breaks.
 
 MIT licensed. Not affiliated with or endorsed by Anthropic.
