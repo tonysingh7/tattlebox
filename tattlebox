@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 BOX = Path(__file__).resolve().parent / "box"
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "tattlebox"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "tattlebox"
@@ -30,8 +30,8 @@ HELP = """usage: tattlebox [anything you would pass to claude]
 
 CLAUDE_HOSTS = ["api.anthropic.com", "claude.ai", "claude.com", "platform.claude.com"]
 TOOLS = {
-    "kicad": ("KiCad, for circuit boards", "kicad", ["*.kicad_pro", "*.kicad_pcb", "*.kicad_sch"]),
-    "firmware": ("ARM firmware compilers (about 5 GB)",
+    "kicad": ("KiCad, for circuit boards (about 900 MB to download)", "kicad", ["*.kicad_pro", "*.kicad_pcb", "*.kicad_sch"]),
+    "firmware": ("ARM firmware compilers (needs about 5 GB of disk)",
                  "arm-none-eabi-gcc-cs arm-none-eabi-newlib cmake ninja-build gcc gcc-c++ dtc",
                  ["prj.conf", "west.yml", "*.ioc", "*.ld"]),
 }
@@ -383,16 +383,19 @@ LIMITS = ["--userns=keep-id:uid=1000,gid=1000", "--cap-drop=all", "--security-op
           "--http-proxy=false", "--pids-limit=4096", "--hostname=tattlebox"]
 
 
+def boxes():
+    """Every box on this computer, and which tools it has."""
+    listed = json.loads(podman("images", "--format", "json", "localhost/tattlebox").stdout or "[]")
+    return {name: (item.get("Labels") or {}).get("tattlebox.tools", "")
+            for item in listed for name in item.get("Names") or [] if name.startswith("localhost/tattlebox:")}
+
+
 def update_images():
-    """Rebuild every kind of box in use with the latest Claude Code, then delete the old ones."""
-    def boxes():
-        listed = json.loads(podman("images", "--format", "json", "localhost/tattlebox").stdout or "[]")
-        return {name: item for item in listed for name in item.get("Names") or []}
-    kinds = {(item.get("Labels") or {}).get("tattlebox.tools", "") for item in boxes().values()}
+    """Rebuild every kind of box in use with the latest Claude Code."""
+    kinds = set(boxes().values())
     kinds = [[tool for tool in kind.split(",") if tool in TOOLS] for kind in sorted(kinds | {""})]
-    keep = {ensure_image(kind, update=index == 0) for index, kind in enumerate(kinds)}
-    for name in boxes().keys() - keep:
-        podman("rmi", name, check=False)  # refuses, harmlessly, if a session still uses it
+    for index, kind in enumerate(kinds):
+        ensure_image(kind, update=index == 0)
 
 
 def logged(*args):
@@ -410,8 +413,15 @@ def setup_failed():
 def ensure_base(tools, versions):
     """The box without Claude: the published one, identified by its exact contents, or built here."""
     ready = versions["base"].get(",".join(tools))
-    if ready and (podman("image", "exists", ready, check=False).returncode == 0 or logged("pull", ready)):
-        return ready
+    if ready:
+        if podman("image", "exists", ready, check=False).returncode == 0:
+            return ready
+        if interactive():  # show Podman's progress bars
+            pulled = subprocess.run(["podman", "pull", ready], stdout=subprocess.DEVNULL).returncode == 0
+        else:
+            pulled = logged("pull", ready)
+        if pulled:
+            return ready
     packages = " ".join(TOOLS[tool][1] for tool in tools)
     digest = hashlib.sha256((BOX / "Basefile").read_bytes() + packages.encode()).hexdigest()[:12]
     tag = f"localhost/tattlebox-base:{digest}"
@@ -447,6 +457,9 @@ def ensure_image(tools=(), update=False):
                       "--build-arg", f"CLAUDE={claude}", "--build-arg", f"UPDATED={stamp}", "-t", tag,
                       "-f", BOX / "Containerfile", BOX):
             setup_failed()
+        for name, kind in boxes().items():
+            if kind == ",".join(tools) and name != tag:
+                podman("rmi", name, check=False)  # replaced; refuses, harmlessly, if still in use
     return tag
 
 
