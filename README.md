@@ -1,6 +1,10 @@
+<img src="docs/banner.svg" alt="tattlebox: Claude can build, but it can't roam. A receipt shows what was sent to api.anthropic.com." width="100%">
+
 # tattlebox
 
 **One command. Claude can build, but it can't roam.**
+
+[![tests](https://github.com/tonysingh7/tattlebox/actions/workflows/test.yml/badge.svg)](https://github.com/tonysingh7/tattlebox/actions/workflows/test.yml)
 
 ```sh
 cd my-project
@@ -24,6 +28,10 @@ git clone https://github.com/tonysingh7/tattlebox && cd tattlebox && ./install.s
 ```
 
 The first run sets up the box, which takes a few minutes. Claude asks you to log in once per project, on its own login screen; tattlebox never handles your login.
+
+## How it works
+
+<img src="docs/how-it-works.svg" alt="Claude Code runs in a box holding one project. Your keys, other projects and home network stay outside. The only way out is a guard, which allows Claude's sites, blocks others until you agree, and writes a receipt." width="100%">
 
 ## What you get
 
