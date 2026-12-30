@@ -1,4 +1,7 @@
 {
   "claude": "2.1.358",
-  "base": {}
+  "base": {
+    "": "ghcr.io/tonysingh7/tattlebox-base@sha256:9dd00b9b850e6b6b0f9e81de0f21bf44aaee15c99c0a615442387870b7949edd",
+    "kicad": "ghcr.io/tonysingh7/tattlebox-base@sha256:d778ba416607363ed0c051824f7910bab7d6e949766e82136c79735c0d008481"
+  }
 }

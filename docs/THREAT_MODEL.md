@@ -42,6 +42,9 @@ For code you believe is actively malicious, use a virtual machine.
 - **The box is not anonymous.** The agent can see hardware details such as the CPU model and kernel
   version, and sites it contacts see your public IP address.
 - **File changes are found by size, time and mode.** An agent that restores all three can hide an edit.
-- **The setup trusts its sources.** It installs the current Fedora image, Fedora packages and Claude Code
-  without pinning versions.
+- **The setup trusts its sources.** The ready-made base is built from `box/Basefile` by GitHub Actions and pinned by its
+  exact contents, so it cannot change unnoticed. Check where it came from with
+  `gh attestation verify oci://<address in box/versions.json> --repo tonysingh7/tattlebox`. Claude Code is installed from
+  Anthropic at a tested version, by Anthropic's own install script, which is not pinned. `tattlebox update` switches to
+  the newest Claude Code. Fedora packages in the base are only as fresh as the last release of tattlebox.
 - **SELinux labels.** On SELinux systems, Podman relabels the project folder so the box can use it.
