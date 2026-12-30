@@ -27,7 +27,8 @@ Linux, with Podman, Python 3 and git. No sudo and no background service.
 git clone https://github.com/tonysingh7/tattlebox && cd tattlebox && ./install.sh
 ```
 
-The first run sets up the box, which takes a few minutes. Claude asks you to log in once per project, on its own login screen. Your login passes through
+The first run downloads a ready-made box and installs Claude Code into it from Anthropic. That takes from
+half a minute to a few minutes, depending on your connection. Claude asks you to log in once per project, on its own login screen. Your login passes through
 tattlebox's guard on your computer, unchanged, and is never saved or logged by it.
 
 ## How it works
