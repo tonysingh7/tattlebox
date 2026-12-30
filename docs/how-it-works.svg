@@ -1,27 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" role="img" aria-labelledby="t d">
 <title id="t">How tattlebox works</title><desc id="d">Claude Code runs in a box that holds one project. Your keys, other projects and home network are outside it. The only way out is a guard, which lets Claude's own sites through, asks you about other sites, and writes a receipt.</desc>
-<defs><marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#6fcf97"/></marker><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#f2b84b"/></marker><marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#c3ccd5"/></marker></defs>
-<style>text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif;fill:#f4efe6;font-size:18px}.h{font-size:21px;font-weight:700}.d{fill:#9aa7b4;font-size:16px}.l{fill:none;stroke-width:3}</style>
-<rect width="1200" height="600" rx="20" fill="#12181f"/>
-<rect x="32" y="32" width="850" height="536" rx="16" fill="none" stroke="#3a4856" stroke-width="2"/>
+<defs><marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#3dffa2"/></marker><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#ffe94a"/></marker><marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#b9d2ee"/></marker><filter id="glow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="7" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+<style>text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif;fill:#f2fbff;font-size:18px}.h{font-size:21px;font-weight:700}.d{fill:#8fabd0;font-size:16px}.l{fill:none;stroke-width:3}.p{fill:none;stroke-width:5;stroke-linecap:round;stroke-dasharray:10 90;animation:run 1.8s linear infinite}@keyframes run{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}@media (prefers-reduced-motion:reduce){.p{animation:none;opacity:0}}</style>
+<rect width="1200" height="600" rx="20" fill="#050a18"/>
+<rect x="32" y="32" width="850" height="536" rx="16" fill="none" stroke="#24427a" stroke-width="2"/>
 <text x="56" y="70" class="h">Your computer</text>
 <text x="56" y="126" class="d">Out of Claude's reach</text>
-<g fill="#1a232c" stroke="#3a4856"><rect x="56" y="144" width="190" height="52" rx="8"/><rect x="56" y="208" width="190" height="52" rx="8"/><rect x="56" y="272" width="190" height="52" rx="8"/><rect x="56" y="336" width="190" height="52" rx="8"/></g>
+<g fill="#0a1328" stroke="#24427a"><rect x="56" y="144" width="190" height="52" rx="8"/><rect x="56" y="208" width="190" height="52" rx="8"/><rect x="56" y="272" width="190" height="52" rx="8"/><rect x="56" y="336" width="190" height="52" rx="8"/></g>
 <text x="76" y="176">SSH keys</text><text x="76" y="240">Other projects</text><text x="76" y="304">Your real .git</text><text x="76" y="368">Home network</text>
-<rect x="286" y="100" width="300" height="316" rx="14" fill="#1b2632" stroke="#f2b84b" stroke-width="4"/>
+<rect x="286" y="100" width="300" height="316" rx="14" fill="#0a1733" stroke="#19e3ff" stroke-width="4" filter="url(#glow)"/>
 <text x="310" y="138" class="h">The box</text>
-<rect x="310" y="158" width="252" height="66" rx="8" fill="#f2b84b"/><text x="330" y="198" style="fill:#12181f;font-weight:700">Claude Code</text>
+<rect x="310" y="158" width="252" height="66" rx="8" fill="#19e3ff"/><text x="330" y="198" style="fill:#050a18;font-weight:700">Claude Code</text>
 <text x="310" y="262">This project's files</text><text x="310" y="296">A copy of its git data</text><text x="310" y="330">.env and keys look empty</text>
 <text x="310" y="384" class="d">No other way out</text>
-<path class="l" d="M586 191H652" stroke="#c3ccd5" marker-end="url(#w)"/>
-<rect x="660" y="100" width="194" height="316" rx="14" fill="#1b2632" stroke="#6fcf97" stroke-width="3"/>
+<path class="l" d="M586 191H652" stroke="#b9d2ee" marker-end="url(#w)"/>
+<rect x="660" y="100" width="194" height="316" rx="14" fill="#0a1733" stroke="#3dffa2" stroke-width="3" filter="url(#glow)"/>
 <text x="682" y="138" class="h">The guard</text>
 <text x="682" y="182">Checks every site</text><text x="682" y="216">Stops hidden</text><text x="682" y="240">secrets leaving</text><text x="682" y="274">Writes it down</text>
-<path class="l" d="M757 416V466" stroke="#c3ccd5" marker-end="url(#w)"/>
-<rect x="286" y="474" width="568" height="68" rx="10" fill="#f4efe6"/>
-<text x="310" y="515" style="fill:#12181f"><tspan font-weight="700">Your receipt:</tspan> files changed, sites contacted, what was sent</text>
-<path class="l" d="M854 172H944" stroke="#6fcf97" marker-end="url(#g)"/>
-<rect x="952" y="126" width="216" height="92" rx="12" fill="#1a232c" stroke="#6fcf97" stroke-width="2"/><text x="974" y="164" class="h">Claude's sites</text><text x="974" y="194" class="d">Allowed</text>
-<path class="l" d="M854 332H944" stroke="#f2b84b" stroke-dasharray="9 7" marker-end="url(#a)"/>
-<rect x="952" y="286" width="216" height="92" rx="12" fill="#1a232c" stroke="#f2b84b" stroke-width="2" stroke-dasharray="9 7"/><text x="974" y="324" class="h">Any other site</text><text x="974" y="354" class="d">Blocked until you agree</text>
+<path class="l" d="M757 416V466" stroke="#b9d2ee" marker-end="url(#w)"/>
+<rect x="286" y="474" width="568" height="68" rx="10" fill="#f2fbff"/>
+<text x="310" y="515" style="fill:#050a18"><tspan font-weight="700">Your receipt:</tspan> files changed, sites contacted, what was sent</text>
+<path class="l" d="M854 172H944" stroke="#3dffa2" marker-end="url(#g)"/>
+<rect x="952" y="126" width="216" height="92" rx="12" fill="#0a1328" stroke="#3dffa2" stroke-width="2"/><text x="974" y="164" class="h">Claude's sites</text><text x="974" y="194" class="d">Allowed</text>
+<path class="l" d="M854 332H944" stroke="#ffe94a" stroke-dasharray="9 7" marker-end="url(#a)"/>
+<rect x="952" y="286" width="216" height="92" rx="12" fill="#0a1328" stroke="#ffe94a" stroke-width="2" stroke-dasharray="9 7"/><text x="974" y="324" class="h">Any other site</text><text x="974" y="354" class="d">Blocked until you agree</text>
+<path class="p" d="M592 191H636" stroke="#19e3ff"/><path class="p" d="M860 172H928" stroke="#f2fbff"/><path class="p" d="M757 420V450" stroke="#19e3ff"/>
 </svg>
