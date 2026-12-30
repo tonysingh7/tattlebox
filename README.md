@@ -59,8 +59,12 @@ We ran a logged-out `claude -p "say hi"` (version 2.1.358) with its optional tel
 | `POST /api/event_logging/v2/batch` | 240 KB | 122 usage events: features loaded, timings, memory use, a device ID and session ID, OS, kernel and chip type |
 | `GET /api/directory/server-urls` | 228 B | no body |
 
-We searched the events for the prompt, the folder path and the username, and found none of them. With telemetry off, which
-is tattlebox's default, the same command made no connections. This is one short run, not a full audit. Check it yourself:
+We searched the events for the prompt and for the folder path as Claude saw it (`/work`), and found neither. With telemetry
+off, which is tattlebox's default, the same command made no connections.
+
+**What this doesn't show:** the run was inside the box, where Claude sees a made-up user name, a generic folder and the box's
+own Linux version. It can't tell you whether Claude Code sends your real ones when run normally. It is also one short,
+logged-out run, not a full audit. Check it yourself:
 
 ```sh
 TATTLEBOX_TELEMETRY=1 TATTLEBOX_KEEP=1 tattlebox -p "say hi"
