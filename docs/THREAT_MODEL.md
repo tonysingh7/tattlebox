@@ -13,7 +13,7 @@ For code you believe is actively malicious, use a virtual machine.
   It records request types and sizes, stops requests containing values from hidden files, and passes everything else on
   unchanged, including your login, which it does not store.
 - The proxy writes its log outside the box. Your allowlist and answers are also kept outside.
-- `.git` is a copy with stored passwords removed. New commits leave as a git bundle, created in a second
+- `.git` is a copy that keeps only basic settings: no passwords, commands or aliases. New commits leave as a git bundle, created in a second
   box with no network, and are checked on import. Hooks and settings are never copied back.
 
 ## Known gaps
@@ -25,6 +25,9 @@ For code you believe is actively malicious, use a virtual machine.
   connection to a shared CDN are not detected.
 - **Secrets are found by filename.** Secrets in other files, in git history, or created during the session
   are visible. `node_modules`, `.venv`, `venv` and `.git` are not searched.
+- **Worktrees and submodules.** There `.git` is a small file pointing elsewhere. The box can read that path but not
+  follow it, so Claude can edit files but can't use git.
+- **Your git name and email** are given to the box, so that commits carry them.
 - **Project files can run code later.** The agent can edit a Makefile or `package.json` that you then run,
   or create a git repository in a subfolder. The summary flags common cases, not all. Review changes.
 - **A project can affect its own future sessions.** Claude's settings, memory and chats are kept per project,

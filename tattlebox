@@ -199,9 +199,32 @@ def git(project, *args, check=True):
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
-def strip_credentials(config):
-    config = re.sub(r"(://)[^/@\s\"]+@", r"\1", config)
-    return re.sub(r"(?im)^\s*(extraheader|password|oauth\w*|token)\s*=.*\n?", "", config)
+SAFE_CONFIG = re.compile(r"(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|symlinks|"
+                         r"precomposeunicode|worktree)|extensions\.(objectformat|refstorage|partialclone)|"
+                         r"remote\..+\.(url|fetch|promisor|partialclonefilter))", re.S)
+
+
+def clean_config(path):
+    """Keep only the settings git needs, without passwords in addresses."""
+    listed = subprocess.run(["git", "config", "--file", str(path), "--null", "--list"],
+                            capture_output=True, text=True, errors="surrogateescape")
+    path.unlink()
+    path.touch()
+    for item in listed.stdout.split("\0"):
+        key, _, value = item.partition("\n")
+        if SAFE_CONFIG.fullmatch(key):
+            value = re.sub(r"^([a-z+]+://)[^/]*@", r"\1", value)
+            subprocess.run(["git", "config", "--file", str(path), "--add", key, value], check=True)
+
+
+def identity(project):
+    """Your git name and email, so that commits made in the box are yours."""
+    found = []
+    for key in ("name", "email"):
+        value = git(project, "config", f"user.{key}", check=False)
+        if value:
+            found += [f"GIT_AUTHOR_{key.upper()}={value}", f"GIT_COMMITTER_{key.upper()}={value}"]
+    return found
 
 
 def copy_git(project, run_dir):
@@ -213,10 +236,12 @@ def copy_git(project, run_dir):
         return None
     if source.is_dir():
         subprocess.run(["cp", "-a", "--reflink=auto", str(source), str(copy)], check=True)
-        config = copy / "config"
-        if config.is_file() and not config.is_symlink():
-            config.write_text(strip_credentials(config.read_text(errors="surrogateescape"),),
-                              errors="surrogateescape")
+        (copy / "config.worktree").unlink(missing_ok=True)
+        for config in [copy / "config", *(copy / "modules").rglob("config")]:
+            if config.is_symlink():
+                config.unlink()
+            elif config.is_file():
+                clean_config(config)
     else:
         copy.mkdir()
     return copy
@@ -379,6 +404,8 @@ def check_folder(project):
     if project == home or project in home.parents:
         die("this folder is, or contains, your home folder. Make or open a project folder first, for example:\n"
             "  mkdir my-project && cd my-project && tattlebox")
+    if project.is_relative_to(home) and project.relative_to(home).parts[0].startswith("."):
+        die("this is a hidden settings folder, which can hold keys and passwords. Use a normal project folder")
     if project.stat().st_uid != os.getuid():
         die("this folder belongs to another user; run tattlebox in a folder of your own")
     if ":" in str(project):
@@ -387,7 +414,6 @@ def check_folder(project):
 
 def run_box(project, command, *, image, allow=(), show=(), history=None, capture=False):
     project = Path(project).resolve()
-    check_folder(project)
     hidden = find_secrets(project, show)
     if any(":" in name for name in hidden):
         die("a secret file has ':' in its path and cannot be hidden; rename it first")
@@ -436,7 +462,7 @@ def run_box(project, command, *, image, allow=(), show=(), history=None, capture
         settings += ["NODE_EXTRA_CA_CERTS=/ca.pem", "NO_PROXY=localhost,127.0.0.1", "DISABLE_AUTOUPDATER=1"]
         if os.environ.get("TATTLEBOX_TELEMETRY") != "1":
             settings.append("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
-        for setting in settings + [k for k in ("TERM", "COLORTERM") if k in os.environ]:
+        for setting in settings + identity(project) + [k for k in ("TERM", "COLORTERM") if k in os.environ]:
             args += ["-e", setting]
         result = subprocess.run([*args, image, *command], text=True,
                                 stdin=subprocess.DEVNULL if capture else None,
@@ -580,9 +606,9 @@ is "$(awk '$2=="00000000"' /proc/net/route)" "" "there is no route to the intern
 [ ! -e "$1" ] && ok "your home folder is not visible" || bad "your home folder is not visible"
 is "$(cat /work/.env)" "" "secret files look empty"
 denied "secret files cannot be uncovered" 'rm -f /work/.env || umount /work/.env'
-grep -rq hunter2 /work/.git && bad "passwords in git settings are removed" || ok "passwords in git settings are removed"
+grep -rqE 'hunter2|sshcommand' /work/.git/config && bad "passwords in git settings are removed" || ok "passwords in git settings are removed"
 cd /work; echo changed > touched.txt; git add touched.txt
-git -c user.name=t -c user.email=t@example.com commit -qm test && ok "Claude can commit" || bad "Claude can commit"
+git commit -qm test && ok "Claude can commit" || bad "Claude can commit"
 echo 'touch /tmp/pwned' > .git/hooks/post-checkout; chmod +x .git/hooks/post-checkout
 git config core.fsmonitor 'touch /tmp/pwned'
 is "$(awk '/^CapBnd/{print $2}' /proc/self/status | tr -d 0)" "" "the box has no special powers"
@@ -597,7 +623,10 @@ def doctor(image):
         project = Path(temp)
         subprocess.run(["git", "init", "-q", "-b", "main", temp], check=True)
         git(project, "remote", "add", "origin", "https://me:hunter2@example.com/x.git")
-        git(project, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+        git(project, "config", "core.sshcommand", "echo hunter2")
+        git(project, "config", "user.name", "t")
+        git(project, "config", "user.email", "t@example.com")
+        git(project, "-c", "commit.gpgsign=false",
             "commit", "-q", "--allow-empty", "-m", "start")
         (project / ".env").write_text("SECRET=Zx81-doctor-secret-4410\n")
         config = (project / ".git/config").read_text()

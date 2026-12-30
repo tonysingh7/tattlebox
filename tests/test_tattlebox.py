@@ -87,10 +87,17 @@ class Files(unittest.TestCase):
         with self.assertRaises(SystemExit):
             box.copy_git(self.dir, self.dir)
 
-    def test_credentials_are_stripped(self):
-        text = '[remote "o"]\n\turl = https://me:pw@host/x.git\n[http]\n\textraheader = AUTH abc\n'
-        self.assertEqual(box.strip_credentials(text),
-                         '[remote "o"]\n\turl = https://host/x.git\n[http]\n')
+    def test_git_settings_are_cleaned(self):
+        self.put("config", '[core]\n\tbare = false\n\tsshCommand = evil\n[remote "o"]\n'
+                 '\turl = https://me:p@ss@host/x.git\n[http]\n\textraheader = AUTH abc\n[include]\n\tpath = x\n')
+        box.clean_config(self.dir / "config")
+        self.assertEqual((self.dir / "config").read_text(),
+                         '[core]\n\tbare = false\n[remote "o"]\n\turl = https://host/x.git\n')
+
+    def test_sensitive_folders_are_refused(self):
+        for folder in (Path.home(), Path("/"), Path.home() / ".ssh", Path.home() / ".config/app"):
+            with self.assertRaises(SystemExit):
+                box.check_folder(folder)
 
     def test_nested_repos(self):
         self.put(".git/config"), self.put("a/.git/config"), self.put("b/HEAD"), self.put("b/objects/x")
