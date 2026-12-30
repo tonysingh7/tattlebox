@@ -78,4 +78,7 @@ Session records are deleted after 30 days. Your answers are plain JSON in `~/.co
 
 **Help wanted:** testers on macOS and Windows, and support for other agents.
 
+**Credits:** designed and directed by Harsimranjeet Singh, with code written by Claude (Anthropic) in Claude Code.
+Review it with that in mind; independent security reviews are very welcome.
+
 MIT licensed. Not affiliated with or endorsed by Anthropic.
