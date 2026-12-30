@@ -227,7 +227,7 @@ def identity(project):
     return found
 
 
-def copy_git(project, run_dir):
+def copy_git(project, run_dir, hidden=()):
     """The agent works on a copy of .git, so it can commit but never touch yours."""
     source, copy = project / ".git", run_dir / "git"
     if source.is_symlink():
@@ -242,9 +242,28 @@ def copy_git(project, run_dir):
                 config.unlink()
             elif config.is_file():
                 clean_config(config)
+        keep_secrets_out_of_commits(project, copy, hidden)
     else:
         copy.mkdir()
     return copy
+
+
+def keep_secrets_out_of_commits(project, copy, hidden):
+    """Hidden files look empty in the box. Make sure that emptiness is never committed."""
+    if not hidden or not (copy / "HEAD").is_file():
+        return
+    def run(*args):
+        return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args],
+                              cwd=project, capture_output=True, check=True,
+                              env={**os.environ, "GIT_DIR": str(copy), "GIT_WORK_TREE": str(project),
+                                   "GIT_LITERAL_PATHSPECS": "1"}).stdout
+    tracked = [os.fsdecode(name) for name in run("ls-files", "-z", "--", *hidden).split(b"\0") if name]
+    if tracked:
+        run("update-index", "--skip-worktree", "--", *tracked)
+    (copy / "info").mkdir(exist_ok=True)
+    with open(copy / "info/exclude", "a", errors="surrogateescape") as handle:
+        for name in hidden:
+            handle.write("\n/" + re.sub(r"([\\*?\[\] ])", r"\\\1", name) + "\n")
 
 
 def git_state(project):
@@ -258,58 +277,101 @@ def git_state(project):
                                      capture_output=True).returncode != 0}
 
 
-EXPORT = """
-export GIT_DIR=/repo; git rev-parse -q --verify HEAD >/dev/null || exit 0
+EXPORT = r"""
+export GIT_DIR=/repo
+git rev-parse --git-dir >/dev/null 2>&1 && [ -n "$(git for-each-ref --count=1)" ] || { touch /out/done; exit 0; }
 git symbolic-ref -q HEAD >/dev/null || git branch -f detached HEAD
-git symbolic-ref --short HEAD > /out/branch 2>/dev/null || echo detached > /out/branch
+git symbolic-ref -q --short HEAD > /out/branch || echo detached > /out/branch
 known=$(for id in $(cat /out/known); do git cat-file -e $id 2>/dev/null && echo ^$id; done)
-[ -n "$(git rev-list -n 1 --branches $known)" ] || exit 0
-git bundle create -q /out/commits --branches $known
+# Work that no branch points to: stashes, and commits dropped by a reset or an amend.
+if stash=$(git rev-parse -q --verify refs/stash) && ! grep -q "$stash" /out/known; then
+  git update-ref refs/tbnew/stash "$stash"
+fi
+git rev-list --parents --reflog --not --branches $(echo "$known" | tr -d ^) 2>/dev/null |
+  awk '{ seen[$1]; for (i = 2; i <= NF; i++) parent[$i] } END { for (id in seen) if (!(id in parent)) print id }' |
+  head -50 | while read -r id; do git update-ref "refs/tbnew/dropped-$id" "$id"; done
+[ -n "$(git rev-list -n 1 --branches --glob='refs/tbnew/*' $known)" ] || { touch /out/done; exit 0; }
+git bundle create -q /out/commits --branches --glob='refs/tbnew/*' $known && touch /out/done
 """
 
 
-def export_commits(before, copy, run_dir, image):
-    """Pack new commits into one file. The copy is only ever opened inside an offline box."""
-    out = run_dir / "out"
+def export_commits(before, run_dir, image):
+    """Pack new work into one file. The copy is only ever opened inside an offline box.
+
+    The copy is deleted only once this has succeeded. Otherwise it is tried again next time."""
+    copy, out = run_dir / "git", run_dir / "out"
+    shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
     (out / "known").write_text("\n".join(before["refs"] + [before["head"]] if before else []))
     podman("run", "--rm", "--network=none", "--read-only", *LIMITS, "-v", f"{copy}:/repo:Z",
            "-v", f"{out}:/out:Z", image, "sh", "-c", EXPORT, check=False)
+    if not (out / "done").is_file():
+        return False
     shutil.rmtree(copy, ignore_errors=True)
-    if (out / "commits").is_symlink() or not (out / "commits").is_file():
-        shutil.rmtree(out, ignore_errors=True)
+    return True
 
 
 def import_commits(project, before, run_dir, move_branch=True):
-    """Bring the packed commits into the real repository. Returns a sentence about it."""
-    bundle, branch_file = run_dir / "out/commits", run_dir / "out/branch"
-    if not bundle.exists():
-        return None
-    created = before is None
-    if created:
-        subprocess.run(["git", "init", "-q", str(project)], check=True)
-        before = {"head": "", "branch": "", "staged": False}
+    """Bring the packed work into the real repository. Returns sentences about what happened."""
+    out = run_dir / "out"
+    bundle, branch_file, said = out / "commits", out / "branch", []
+    if bundle.is_symlink() or branch_file.is_symlink():
+        return ["unexpected files in the export; nothing was imported"]
+    current = branch_file.read_text()[:300].strip() if branch_file.is_file() else ""
+    if not git(project if before else Path("/"), "check-ref-format", "--branch", current or "-", check=False):
+        current = ""
     prefix = "tattlebox/" + run_dir.name[:15]
-    git(project, "-c", "fetch.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-write-fetch-head",
-        "--no-recurse-submodules", str(bundle), f"refs/heads/*:refs/heads/{prefix}/*")
-    current = branch_file.read_text().strip() if branch_file.is_file() else ""
-    shutil.rmtree(run_dir / "out", ignore_errors=True)
-    if created and git(project, "check-ref-format", "--branch", current, check=False):
-        git(project, "symbolic-ref", "HEAD", f"refs/heads/{current}")
-        before["branch"] = current
-    ref = f"refs/heads/{prefix}/{current}"
-    new = git(project, "rev-parse", "-q", "--verify", ref, check=False)
+    if before is None:
+        if not bundle.is_file():
+            return said
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
+        before = {"head": "", "branch": git(project, "symbolic-ref", "-q", "--short", "HEAD"), "staged": False}
+    if bundle.is_file():
+        git(project, "-c", "fetch.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-write-fetch-head",
+            "--no-recurse-submodules", str(bundle), f"refs/heads/*:refs/heads/{prefix}/*",
+            f"refs/tbnew/*:refs/{prefix}/*")
+
+    def tip(name):
+        return git(project, "rev-parse", "-q", "--verify", name, check=False)
+    imported, theirs = f"refs/heads/{prefix}/{current}", tip(f"refs/heads/{current}")
+    new = tip(imported) or theirs
     count = git(project, "rev-list", "--count", new, *([f"^{before['head']}"] if before["head"] else []),
-                check=False) if new else "0"
-    unmoved = git(project, "rev-parse", "-q", "--verify", "HEAD", check=False) == before["head"]
-    ahead = not before["head"] or git(project, "merge-base", before["head"], new, check=False) == before["head"]
-    simple = move_branch and new and unmoved and ahead and current == before["branch"] and not before["staged"]
-    if simple:
-        git(project, "update-ref", f"refs/heads/{current}", new, before["head"] or "0" * 40)
+                check=False) if tip(imported) else "0"
+    unmoved = tip("HEAD") == before["head"] and before["branch"] \
+        and git(project, "symbolic-ref", "-q", "--short", "HEAD", check=False) == before["branch"]
+    ahead = not theirs or git(project, "merge-base", theirs, new, check=False) == theirs
+    moved = current and new and (new != theirs or current != before["branch"])
+    if moved and move_branch and unmoved and ahead and not before["staged"] and current != "detached":
+        # Exactly what would have happened without the box. Files on disk are not touched.
+        git(project, "update-ref", f"refs/heads/{current}", new, theirs or "0" * 40)
+        git(project, "symbolic-ref", "HEAD", f"refs/heads/{current}")
         git(project, "reset", "-q")
-        git(project, "update-ref", "-d", ref, new)
-        return f"{plural(int(count), 'commit')} added to {clean_text(current)}"
-    return f"new commits are on branches under {prefix}/"
+        if tip(imported):
+            git(project, "update-ref", "-d", imported, new)
+        if int(count or 0):
+            said.append(f"{plural(int(count), 'commit')} added to {clean_text(current)}")
+        if current != before["branch"]:
+            said.append(f"now on branch {clean_text(current)}")
+    if git(project, "for-each-ref", "--count=1", f"refs/heads/{prefix}/"):
+        said.append(f"new commits are on branches under {prefix}/")
+    if tip(f"refs/{prefix}/stash"):
+        said.append(f"Claude stashed some changes. To get them back: git stash apply refs/{prefix}/stash")
+    shutil.rmtree(out, ignore_errors=True)
+    return said
+
+
+def recover(project, image):
+    """Finish sessions in this folder that ended badly, such as when the terminal was closed."""
+    for record in sorted(STATE.glob("20*-*/session.json")):
+        saved, run_dir = json.loads(record.read_text()), record.parent
+        if saved["project"] != str(project):
+            continue
+        if (run_dir / "git").is_dir() and not export_commits(saved["state"], run_dir, image):
+            say(f"could not collect commits from an earlier session. They are safe in {run_dir / 'git'}")
+            continue
+        for sentence in import_commits(project, saved["state"], run_dir) if (run_dir / "out").is_dir() else []:
+            say(f"from a session that was cut off: {sentence}")
+        record.unlink()
 
 
 # ---------------------------------------------------------------- the box
@@ -374,10 +436,10 @@ def sweep():
 
 
 def forget_old_sessions(days=30):
-    """Delete old session records, except any with commits that could not be brought back."""
+    """Delete old session records, except any with work that has not been brought back yet."""
     for path in STATE.glob("20*-*"):
         if path.is_dir() and path.stat().st_mtime < time.time() - days * 86400 \
-                and not (path / "out/commits").exists():
+                and not any((path / keep).exists() for keep in ("git", "out", "session.json")):
             shutil.rmtree(path, ignore_errors=True)
 
 
@@ -430,7 +492,9 @@ def run_box(project, command, *, image, allow=(), show=(), history=None, capture
     inside, outside, proxy = f"{name}-in", f"{name}-out", f"{name}-proxy"
     labels = ["--label", f"tattlebox.pid={os.getpid()}"]
     had_git = (project / ".git").exists()
-    state, copy = git_state(project), copy_git(project, run_dir)
+    state, copy = git_state(project), copy_git(project, run_dir, hidden)
+    if copy:
+        (run_dir / "session.json").write_text(json.dumps({"project": str(project), "state": state}))
     before, repos, started = snapshot(project), nested_repos(project), time.time()
     try:
         podman("network", "create", "--internal", "--disable-dns", *labels, inside)
@@ -446,6 +510,7 @@ def run_box(project, command, *, image, allow=(), show=(), history=None, capture
             time.sleep(0.1)
         else:
             die("the network guard did not start; try again")
+        secrets.unlink()  # the guard has read it
         networks = json.loads(podman("inspect", proxy).stdout)[0]["NetworkSettings"]["Networks"]
         url = f"http://{networks[inside]['IPAddress']}:3128"
         args = ["podman", "run", "--rm", "-i", "--name", f"{name}-agent", *labels, *LIMITS,
@@ -494,8 +559,8 @@ def run_box(project, command, *, image, allow=(), show=(), history=None, capture
     (run_dir / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     empty.unlink()
     wanted = [tool for tool in TOOLS if (requests / tool).is_file()]
-    if copy:
-        export_commits(state, copy, run_dir, image)
+    if copy and not export_commits(state, run_dir, image):
+        say(f"could not collect Claude's commits. They are safe in {copy}, and will be tried again next time.")
     return result.returncode, receipt, {"output": result.stdout, "tools": wanted,
                                         "state": state, "run_dir": run_dir}
 
@@ -709,14 +774,16 @@ def session(project, words):
             memory.add("deny", f"tool:{tool}")
     shell = words[:1] == ["shell"]
     command = ["bash", *words[1:]] if shell else ["claude", "--append-system-prompt", BRIEFING, *words]
+    recover(project, ensure_image(memory.data["tools"]))
     while True:
         image = ensure_image(memory.data["tools"])
         code, receipt, extra = run_box(project, command, image=image, history=memory.id,
                                        allow=CLAUDE_HOSTS + memory.data["allow"], show=memory.data["show"])
         print_summary(receipt)
-        commits = import_commits(project, extra["state"], extra["run_dir"])
-        if commits:
-            say(commits)
+        if (extra["run_dir"] / "out/done").is_file():
+            for sentence in import_commits(project, extra["state"], extra["run_dir"]):
+                say(sentence)
+            (extra["run_dir"] / "session.json").unlink(missing_ok=True)
         changed = False
         for tool in extra["tools"]:
             if tool not in memory.data["tools"] and ask(f"Claude asked for {TOOLS[tool][0]}. Add it?", True):

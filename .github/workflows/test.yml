@@ -14,3 +14,4 @@ jobs:
       - run: python3 tests/test_tattlebox.py
       - run: shellcheck install.sh
       - run: ./tattlebox doctor
+      - run: python3 tests/test_sessions.py

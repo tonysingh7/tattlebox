@@ -82,6 +82,8 @@ It tries to escape, sneak data out, uncover secrets and tamper with git, then pr
 
 ## What it can't do
 
+**Claude can still change or delete files in the project you open.** That is its job. Keep the project in git or backed up.
+
 Claude still has to talk to Anthropic, so **anything Claude reads in this project can be sent there**.
 The leak stopper catches accidents, not a determined attacker who disguises a secret. It doesn't cover the Claude desktop
 or phone apps, and it can't flash USB devices. No sandbox is perfect: see the [threat model](docs/THREAT_MODEL.md).
