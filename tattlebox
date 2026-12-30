@@ -16,7 +16,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 BOX = Path(__file__).resolve().parent / "box"
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "tattlebox"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "tattlebox"
@@ -442,6 +442,11 @@ def update_images():
     kinds = [[tool for tool in kind.split(",") if tool in TOOLS] for kind in sorted(kinds | {""})]
     for index, kind in enumerate(kinds):
         ensure_image(kind, update=index == 0)
+    wanted = {address.split("@")[1] for address in current_versions()["base"].values()}
+    repository = "ghcr.io/tonysingh7/tattlebox-base"
+    for line in podman("images", "--digests", "--format", "{{.Digest}}", repository, check=False).stdout.split():
+        if line not in wanted:
+            podman("rmi", f"{repository}@{line}", check=False)  # an older download, no longer used
 
 
 def logged(*args):
