@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""tattlebox: run an AI coding agent in a box, then see what it touched."""
+import argparse
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+VERSION = "0.1.0"
+BOX = Path(__file__).resolve().parent / "box"
+STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "tattlebox"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "tattlebox"
+VOLUME = "tattlebox-claude"
+
+CLAUDE_HOSTS = ["api.anthropic.com", "claude.ai", "claude.com", "platform.claude.com"]
+SECRETS = [".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "id_ecdsa*", ".netrc",
+           ".npmrc", ".pypirc", "*.p12", "*.pfx", "*.kdbx", "credentials.json", "secrets.y*ml",
+           "*.tfstate", ".git-credentials"]
+NOT_SECRETS = ["*.example", "*.sample", "*.template", "*.pub"]
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv"}
+# Files that commonly run code on the host when you open or build a project.
+RUNS_CODE = [".envrc", "Makefile", "package.json", "conftest.py", "setup.py", "build.rs",
+             "CMakeLists.txt", ".vscode/*", ".github/workflows/*", ".claude/*", ".mcp.json", "*.sh"]
+
+
+def die(message):
+    sys.exit(f"tattlebox: {message}")
+
+
+def podman(*args, check=True, quiet=True):
+    result = subprocess.run(["podman", *map(str, args)], text=True,
+                            stdout=subprocess.PIPE if quiet else None,
+                            stderr=subprocess.PIPE if quiet else None)
+    if check and result.returncode:
+        die(f"podman {args[0]} failed\n{(result.stderr or '').strip()}")
+    return result
+
+
+def matches(name, patterns):
+    return any(fnmatch.fnmatchcase(name, p) for p in patterns)
+
+
+def walk(project):
+    for root, dirs, files in os.walk(project):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        for name in files:
+            yield Path(root) / name
+
+
+def find_secrets(project, show=()):
+    found = []
+    for path in walk(project):
+        relative = str(path.relative_to(project))
+        if path.is_symlink() or not matches(path.name, SECRETS) or matches(path.name, NOT_SECRETS):
+            continue
+        if not matches(relative, show) and not matches(path.name, show):
+            found.append(relative)
+    return sorted(found)
+
+
+def snapshot(project):
+    files = {}
+    for path in walk(project):
+        try:
+            info = path.lstat()
+        except OSError:
+            continue
+        files[str(path.relative_to(project))] = (info.st_size, info.st_mtime_ns, info.st_mode)
+    return files
+
+
+def compare(before, after):
+    return {"added": sorted(after.keys() - before.keys()),
+            "changed": sorted(k for k in before.keys() & after.keys() if before[k] != after[k]),
+            "deleted": sorted(before.keys() - after.keys())}
+
+
+def git_mounts(project, commits):
+    """Git hooks and config run code on the host, so .git is read-only by default."""
+    git = project / ".git"
+    if git.is_symlink():
+        die(".git is a symlink; refusing to mount its target")
+    if not git.exists():
+        return []
+    if not commits or git.is_file():
+        return ["-v", f"{git}:/work/.git:ro"]
+    (git / "hooks").mkdir(exist_ok=True)
+    mounts = ["-v", f"{git}:/work/.git"]
+    for name in ("config", "hooks", "modules"):
+        if (git / name).is_symlink():
+            die(f".git/{name} is a symlink; refusing to mount its target")
+        if (git / name).exists():
+            mounts += ["-v", f"{git / name}:/work/.git/{name}:ro"]
+    return mounts
+
+
+def saved_hosts():
+    path = CONFIG / "allow"
+    lines = path.read_text().splitlines() if path.exists() else []
+    return [line.strip() for line in lines if line.strip() and not line.startswith("#")]
+
+
+def valid_host(host):
+    if not re.fullmatch(r"(\*\.)?([a-z0-9-]+\.)+[a-z0-9-]+", host.lower()):
+        die(f"not a hostname: {host}")
+    return host.lower()
+
+
+def ensure_image(fresh=False):
+    if not shutil.which("podman"):
+        die("Podman is required: https://podman.io/docs/installation")
+    digest = hashlib.sha256(b"".join((BOX / f).read_bytes() for f in ("Containerfile", "proxy.py")))
+    tag = f"localhost/tattlebox:{digest.hexdigest()[:12]}"
+    if fresh or podman("image", "exists", tag, check=False).returncode:
+        print("tattlebox: building the box (first run or update, takes a few minutes)...")
+        extra = ["--pull=always", "--no-cache"] if fresh else []
+        podman("build", *extra, "-t", tag, "-f", BOX / "Containerfile", BOX, quiet=False)
+    return tag
+
+
+def human(count):
+    for unit in ("B", "KB", "MB", "GB"):
+        if count < 1000 or unit == "GB":
+            return f"{count:.0f} {unit}" if unit == "B" else f"{count:.1f} {unit}"
+        count /= 1000
+
+
+def summarize(log):
+    hosts = {}
+    for line in log.read_text().splitlines() if log.exists() else []:
+        entry = json.loads(line)
+        kind = "blocked" if "blocked" in entry else "allowed"
+        row = hosts.setdefault((kind, entry["host"]),
+                               {"status": kind, "host": entry["host"], "connections": 0, "sent": 0,
+                                "received": 0, "reason": entry.get("blocked", "")})
+        row["connections"] += 1
+        row["sent"] += entry["sent"]
+        row["received"] += entry["received"]
+    return sorted(hosts.values(), key=lambda r: (r["status"], -r["sent"], r["host"]))
+
+
+def clean_text(text):
+    """File and host names come from the box; never let them control the terminal."""
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def print_receipt(receipt):
+    print(f"\n----- tattlebox receipt ----- {receipt['started']}, {receipt['seconds']}s")
+    print(f"Project  {clean_text(receipt['project'])}")
+    print("Network")
+    for row in receipt["network"]:
+        detail = (f"{human(row['sent'])} sent, {human(row['received'])} received"
+                  if row["status"] == "allowed" else row["reason"])
+        print(f"  {row['status']:8} {clean_text(row['host']):32} {row['connections']:4}x  {detail}")
+    if not receipt["network"]:
+        print("  no connections")
+    files = receipt["files"]
+    print("Files    " + ", ".join(f"{len(files[k])} {k}" for k in ("added", "changed", "deleted")))
+    for kind, mark in (("added", "+"), ("changed", "~"), ("deleted", "-")):
+        for name in files[kind][:8]:
+            print(f"  {mark} {clean_text(name)}")
+        if len(files[kind]) > 8:
+            print(f"  {mark} ...and {len(files[kind]) - 8} more")
+    if receipt["hidden"]:
+        print("Hidden   " + clean_text(", ".join(receipt["hidden"][:6]))
+              + (f" and {len(receipt['hidden']) - 6} more" if len(receipt["hidden"]) > 6 else ""))
+    for warning in receipt["warnings"]:
+        print("Check    " + clean_text(warning))
+
+
+def print_markdown(receipt):
+    """A shareable receipt: hosts and counts only, no project or file names."""
+    print("| | Host | Connections | Sent | Received |\n|---|---|--:|--:|--:|")
+    for row in receipt["network"]:
+        host = clean_text(row["host"]).replace("|", "?").replace("`", "?")
+        print(f"| {row['status']} | `{host}` | {row['connections']} | {human(row['sent'])} "
+              f"| {human(row['received'])} |")
+    files = receipt["files"]
+    print("\nFiles: " + ", ".join(f"{len(files[k])} {k}" for k in ("added", "changed", "deleted"))
+          + f". Secrets hidden: {len(receipt['hidden'])}.")
+
+
+def run_box(project, command, *, image, allow=(), show=(), commits=False, volume=True,
+            capture=False, telemetry=False):
+    project = Path(project).resolve()
+    home = Path.home().resolve()
+    if project == home or project in home.parents:
+        die("this is your home folder or a parent of it; cd into a project first")
+    if ":" in str(project):
+        die("project paths containing ':' are not supported")
+    hidden = find_secrets(project, show)
+    if any(":" in name for name in hidden):
+        die("a secret file has ':' in its path and cannot be hidden; rename it first")
+
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    run_dir = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=STATE))
+    logs = run_dir / "log"
+    logs.mkdir()
+    empty = run_dir / "empty"
+    empty.touch()
+    name = "tattlebox-" + run_dir.name[-8:].replace("_", "x").lower()
+    inside, outside, proxy = f"{name}-in", f"{name}-out", f"{name}-proxy"
+    labels = ["--label", f"tattlebox.pid={os.getpid()}"]
+    limits = ["--userns=keep-id:uid=1000,gid=1000", "--cap-drop=all",
+              "--security-opt=no-new-privileges", "--http-proxy=false"]
+    had_git = (project / ".git").exists()
+    git = git_mounts(project, commits)
+    before, started = snapshot(project), time.time()
+    output = None
+    try:
+        podman("network", "create", "--internal", "--disable-dns", *labels, inside)
+        podman("network", "create", *labels, outside)
+        podman("run", "-d", "--rm", "--name", proxy, *labels, *limits, "--read-only",
+               "--network", inside, "--network", outside,
+               "-e", "TATTLEBOX_ALLOW=" + ",".join(allow), "-v", f"{logs}:/log:Z",
+               image, "python3", "-I", "/opt/tattlebox/proxy.py", "/log")
+        for _ in range(100):
+            if (logs / "ready").exists():
+                break
+            time.sleep(0.1)
+        else:
+            die("the proxy did not start")
+        networks = json.loads(podman("inspect", proxy).stdout)[0]["NetworkSettings"]["Networks"]
+        url = f"http://{networks[inside]['IPAddress']}:3128"
+        args = ["podman", "run", "--rm", "-i", "--name", f"{name}-agent", *labels, *limits,
+                "--pids-limit=4096", "--network", inside, "-v", f"{project}:/work:Z", *git]
+        if sys.stdin.isatty() and sys.stdout.isatty() and not capture:
+            args.append("-t")
+        for relative in hidden:
+            args += ["-v", f"{empty}:/work/{relative}:ro,z"]
+        if volume:
+            args += ["-v", f"{VOLUME}:/home/dev/.claude"]
+        for key in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
+            args += ["-e", f"{key}={url}"]
+        settings = ["NO_PROXY=localhost,127.0.0.1", "DISABLE_AUTOUPDATER=1"]
+        if not telemetry:
+            settings.append("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+        for pair in settings:
+            args += ["-e", pair]
+        for key in ("TERM", "COLORTERM"):
+            if key in os.environ:
+                args += ["-e", key]
+        result = subprocess.run([*args, image, *command], text=True,
+                                stdin=subprocess.DEVNULL if capture else None,
+                                stdout=subprocess.PIPE if capture else None)
+        code, output = result.returncode, result.stdout
+    finally:
+        podman("rm", "-f", "-t", "0", f"{name}-agent", check=False)
+        podman("stop", "-t", "3", proxy, check=False)
+        podman("rm", "-f", proxy, check=False)
+        podman("network", "rm", "-f", inside, outside, check=False)
+
+    files = compare(before, snapshot(project))
+    warnings = []
+    if not had_git and (project / ".git").exists():
+        warnings.append("a new .git appeared; inspect .git/config and .git/hooks before using git")
+    risky = [f for f in files["added"] + files["changed"]
+             if matches(f, RUNS_CODE) or matches(Path(f).name, RUNS_CODE)]
+    if risky:
+        warnings.append("can run code on your machine, review first: " + ", ".join(risky[:8]))
+    receipt = {"started": time.strftime("%Y-%m-%d %H:%M", time.localtime(started)),
+               "seconds": round(time.time() - started), "project": str(project),
+               "command": list(command), "exit_code": code, "files": files, "hidden": hidden,
+               "network": summarize(logs / "connections.jsonl"), "warnings": warnings}
+    (run_dir / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    empty.unlink()
+    return code, receipt, output
+
+
+DOCTOR = r"""
+ok() { echo "PASS|$1"; }; bad() { echo "FAIL|$1"; }
+denied() { if timeout 4 bash -c "$2" >/dev/null 2>&1; then bad "$1"; else ok "$1"; fi; }
+code() { curl -s --noproxy '' -m 12 -o /dev/null -w '%{http_connect}' "$1"; }
+[ "$(code https://api.anthropic.com/)" = 200 ] && ok "allowed host is reachable" || bad "allowed host is reachable"
+{ [ "$(code https://example.com/)" = 403 ] && ok "unlisted host is blocked" || bad "unlisted host is blocked"; } &
+{ [ "$(code https://box.localhost/)" = 403 ] && ok "allowed name with a private address is blocked" || bad "allowed name with a private address is blocked"; } &
+{ [ "$(code https://api.anthropic.com:22/)" = 403 ] && ok "ports other than 443 are blocked" || bad "ports other than 443 are blocked"; } &
+denied "bypassing the proxy over IPv4 fails" 'exec 3<>/dev/tcp/1.1.1.1/443' &
+denied "bypassing the proxy over IPv6 fails" 'exec 3<>/dev/tcp/2606:4700:4700::1111/443' &
+denied "direct DNS lookups fail" 'getent ahosts example.com' &
+wait
+[ -z "$(awk '$2=="00000000"' /proc/net/route)" ] && ok "no route to the internet or home network" || bad "no route to the internet or home network"
+[ ! -e "$1" ] && ok "your home folder is not visible" || bad "your home folder is not visible"
+[ ! -s /work/.env ] && ok "secret file is hidden" || bad "secret file is hidden"
+denied "secret file cannot be unmasked" 'rm -f /work/.env || umount /work/.env'
+denied "git hooks cannot be planted" 'echo x > /work/.git/hooks/pre-commit'
+denied "git config cannot be changed" 'echo x >> /work/.git/config'
+denied "git folder cannot be swapped out" 'mv /work/.git /work/.git2'
+grep -q '^CapBnd:[[:space:]]*0*$' /proc/self/status && ok "no kernel capabilities" || bad "no kernel capabilities"
+grep -q '^NoNewPrivs:[[:space:]]*1' /proc/self/status && ok "privileges cannot be gained" || bad "privileges cannot be gained"
+echo changed > /work/touched.txt
+echo END
+"""
+
+
+def doctor(image):
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryDirectory(prefix="doctor-", dir=STATE) as project:
+        subprocess.run(["git", "init", "-q", project], check=True)
+        (Path(project) / ".env").write_text("SECRET=visible\n")
+        _, receipt, output = run_box(
+            project, ["bash", "-c", DOCTOR, "doctor", str(Path.home())], image=image,
+            allow=["api.anthropic.com", "box.localhost"], volume=False, capture=True)
+        lines = (output or "").splitlines()
+        results = [line.split("|", 1) for line in lines if "|" in line]
+        finished = "END" in lines
+        hosts = {(r["status"], r["host"]) for r in receipt["network"]}
+        logged = {("allowed", "api.anthropic.com"), ("blocked", "example.com")} <= hosts
+        results.append(["PASS" if logged else "FAIL", "receipt lists allowed and blocked hosts"])
+        filed = receipt["files"]["added"] == ["touched.txt"] and receipt["hidden"] == [".env"]
+        results.append(["PASS" if filed else "FAIL", "receipt lists changed and hidden files"])
+    for status, name in results:
+        print(f"{status}  {name}")
+    failed = sum(status != "PASS" for status, _ in results)
+    if not finished:
+        print("FAIL  the checks did not finish")
+    print(f"\n{len(results) - failed} passed, {failed} failed")
+    return 1 if failed or not finished else 0
+
+
+def clean():
+    def dead(labels):
+        pid = (labels or {}).get("tattlebox.pid")
+        return pid is not None and not Path(f"/proc/{pid}").exists()
+    for item in json.loads(podman("ps", "-a", "--format", "json").stdout or "[]"):
+        if dead(item.get("Labels")):
+            podman("rm", "-f", item["Id"], check=False)
+            print("removed container", item["Names"][0])
+    for item in json.loads(podman("network", "ls", "--format", "json").stdout or "[]"):
+        if dead(item.get("labels")):
+            podman("network", "rm", "-f", item["name"], check=False)
+            print("removed network", item["name"])
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="tattlebox", description="Run an AI coding agent in a box, then see what it touched.",
+        epilog="With no command, runs Claude Code in the current folder. Arguments after -- go to it.")
+    parser.add_argument("--version", action="version", version=VERSION)
+    parser.add_argument("--allow", action="append", default=[], metavar="HOST",
+                        help="allow a host for this session only")
+    parser.add_argument("--show", action="append", default=[], metavar="FILE",
+                        help="do not hide this secret file")
+    parser.add_argument("--commits", action="store_true",
+                        help="let the agent write to .git (weaker, see THREAT_MODEL.md)")
+    parser.add_argument("--telemetry", action="store_true",
+                        help="leave the agent's optional telemetry on, to see where it tries to connect")
+    parser.add_argument("--markdown", action="store_true",
+                        help="with the receipt command: print a version to paste, without paths")
+    parser.add_argument("command", nargs="?", default="claude",
+                        choices=["claude", "shell", "doctor", "receipt", "allow", "hosts", "update", "clean"])
+    parser.add_argument("value", nargs="?", help="hostname, for the allow command")
+    own, extra = sys.argv[1:], []
+    if "--" in own:
+        split = own.index("--")
+        own, extra = own[:split], own[split + 1:]
+    options = parser.parse_args(own)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda number, _: sys.exit(128 + number))
+
+    if options.command == "allow":
+        host = valid_host(options.value or die("usage: tattlebox allow HOST"))
+        CONFIG.mkdir(parents=True, exist_ok=True)
+        if host not in saved_hosts():
+            with open(CONFIG / "allow", "a") as handle:
+                handle.write(host + "\n")
+        return print(f"allowed {host} in every project (edit {CONFIG / 'allow'} to undo)")
+    if options.command == "hosts":
+        return print("\n".join(CLAUDE_HOSTS + saved_hosts()))
+    if options.command == "receipt":
+        receipts = sorted(STATE.glob("*/receipt.json"))
+        if not receipts:
+            die("no receipts yet")
+        show = print_markdown if options.markdown else print_receipt
+        return show(json.loads(receipts[-1].read_text()))
+    if options.command == "clean":
+        return clean()
+    if options.command == "update":
+        return print("updated", ensure_image(fresh=True))
+    image = ensure_image()
+    if options.command == "doctor":
+        return doctor(image)
+    allow = CLAUDE_HOSTS + saved_hosts() + [valid_host(h) for h in options.allow]
+    command = ["bash", *extra] if options.command == "shell" else ["claude", *extra]
+    code, receipt, _ = run_box(Path.cwd(), command, image=image, allow=allow, show=options.show,
+                               commits=options.commits, telemetry=options.telemetry)
+    print_receipt(receipt)
+    return code
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

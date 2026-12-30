@@ -1,0 +1,9 @@
+FROM registry.fedoraproject.org/fedora:latest
+RUN dnf install -y git ripgrep curl which procps-ng python3 && dnf clean all
+RUN useradd -m -u 1000 dev
+COPY proxy.py /opt/tattlebox/proxy.py
+USER dev
+ENV PATH=/home/dev/.local/bin:/usr/bin:/bin CLAUDE_CONFIG_DIR=/home/dev/.claude
+ARG CLAUDE_VERSION=latest
+RUN mkdir -p /home/dev/.claude && curl -fsSL https://claude.ai/install.sh | bash -s "$CLAUDE_VERSION"
+WORKDIR /work
