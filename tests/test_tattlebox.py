@@ -100,6 +100,18 @@ class Files(unittest.TestCase):
         self.put("hw/x.kicad_pro")
         self.assertEqual(box.detect_tools(self.dir), {"kicad"})
 
+    def test_old_sessions(self):
+        import os
+        for name in ("20260101-old", "20260101-commits/out", "20261231-new"):
+            (self.dir / name).mkdir(parents=True)
+        self.put("20260101-commits/out/commits")
+        for name in ("20260101-old", "20260101-commits"):
+            os.utime(self.dir / name, (1, 1))
+        self.addCleanup(setattr, box, "STATE", box.STATE)
+        box.STATE = self.dir
+        box.forget_old_sessions()
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["20260101-commits", "20261231-new"])
+
     def test_login_codes(self):
         body = "A1b2-_" * 5
         self.assertEqual(box.parse_login(f" sk-ant-oat01-{body[:9]}\n  {body[9:]}\n"),

@@ -230,15 +230,22 @@ git bundle create -q /out/commits --branches $known
 """
 
 
-def collect_commits(project, before, copy, run_dir, image):
-    """Bring new commits back. The copy is only ever opened inside an offline box."""
+def export_commits(before, copy, run_dir, image):
+    """Pack new commits into one file. The copy is only ever opened inside an offline box."""
     out = run_dir / "out"
     out.mkdir()
     (out / "known").write_text("\n".join(before["refs"] + [before["head"]] if before else []))
     podman("run", "--rm", "--network=none", "--read-only", *LIMITS, "-v", f"{copy}:/repo:Z",
            "-v", f"{out}:/out:Z", image, "sh", "-c", EXPORT, check=False)
-    bundle, branch_file = out / "commits", out / "branch"
-    if bundle.is_symlink() or not bundle.is_file():
+    shutil.rmtree(copy, ignore_errors=True)
+    if (out / "commits").is_symlink() or not (out / "commits").is_file():
+        shutil.rmtree(out, ignore_errors=True)
+
+
+def import_commits(project, before, run_dir, offer=True):
+    """Offer the packed commits to the user. Returns a sentence about what happened."""
+    bundle, branch_file = run_dir / "out/commits", run_dir / "out/branch"
+    if not bundle.exists():
         return None
     created = before is None
     if created and not ask("Claude started a git repository here. Keep it?", True):
@@ -250,6 +257,7 @@ def collect_commits(project, before, copy, run_dir, image):
     git(project, "-c", "fetch.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-write-fetch-head",
         "--no-recurse-submodules", str(bundle), f"refs/heads/*:refs/heads/{prefix}/*")
     current = branch_file.read_text().strip() if branch_file.is_file() else ""
+    shutil.rmtree(run_dir / "out", ignore_errors=True)
     if created and git(project, "check-ref-format", "--branch", current, check=False):
         git(project, "symbolic-ref", "HEAD", f"refs/heads/{current}")
         before["branch"] = current
@@ -259,7 +267,7 @@ def collect_commits(project, before, copy, run_dir, image):
                 check=False) if new else "0"
     unmoved = git(project, "rev-parse", "-q", "--verify", "HEAD", check=False) == before["head"]
     ahead = not before["head"] or git(project, "merge-base", before["head"], new, check=False) == before["head"]
-    simple = new and unmoved and ahead and current == before["branch"] and not before["staged"]
+    simple = offer and new and unmoved and ahead and current == before["branch"] and not before["staged"]
     if simple and (created or ask(f"Claude made {plural(int(count), 'commit')}. Add to {current}?", True)):
         git(project, "update-ref", f"refs/heads/{current}", new, before["head"] or "0" * 40)
         git(project, "reset", "-q")
@@ -272,6 +280,18 @@ def collect_commits(project, before, copy, run_dir, image):
 
 LIMITS = ["--userns=keep-id:uid=1000,gid=1000", "--cap-drop=all", "--security-opt=no-new-privileges",
           "--http-proxy=false", "--pids-limit=4096", "--hostname=tattlebox"]
+
+
+def update_images():
+    """Rebuild every kind of box in use with the latest Claude Code, then delete the old ones."""
+    def boxes():
+        listed = json.loads(podman("images", "--format", "json", "localhost/tattlebox").stdout or "[]")
+        return {name: item for item in listed for name in item.get("Names") or []}
+    kinds = {(item.get("Labels") or {}).get("tattlebox.tools", "") for item in boxes().values()}
+    kinds = [[tool for tool in kind.split(",") if tool in TOOLS] for kind in sorted(kinds | {""})]
+    keep = {ensure_image(kind, update=index == 0) for index, kind in enumerate(kinds)}
+    for name in boxes().keys() - keep:
+        podman("rmi", name, check=False)  # refuses, harmlessly, if a session still uses it
 
 
 def ensure_image(tools=(), update=False):
@@ -295,8 +315,8 @@ def ensure_image(tools=(), update=False):
         STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
         with open(log, "w") as handle:
             result = subprocess.run(
-                ["podman", "build", *(["--pull=newer"] if update else []), "--build-arg",
-                 f"TOOLS={packages}", "--build-arg", f"UPDATED={stamp}", "-t", tag, "-f",
+                ["podman", "build", *(["--pull=newer"] if update else []), "--label",
+                 "tattlebox.tools=" + ",".join(tools), "--build-arg", f"TOOLS={packages}", "--build-arg", f"UPDATED={stamp}", "-t", tag, "-f",
                  str(BOX / "Containerfile"), str(BOX)], stdout=handle, stderr=subprocess.STDOUT)
         if result.returncode:
             tail = "\n".join(log.read_text(errors="replace").splitlines()[-8:])
@@ -315,6 +335,14 @@ def sweep():
     for item in json.loads(podman("network", "ls", "--format", "json", check=False).stdout or "[]"):
         if dead(item.get("labels")):
             podman("network", "rm", "-f", item["name"], check=False)
+
+
+def forget_old_sessions(days=30):
+    """Delete old session records, except any that hold commits you declined."""
+    for path in STATE.glob("20*-*"):
+        if path.is_dir() and path.stat().st_mtime < time.time() - days * 86400 \
+                and not (path / "out/commits").exists():
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def summarize(log):
@@ -424,10 +452,10 @@ def run_box(project, command, *, image, allow=(), show=(), history=None, login=N
     (run_dir / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     empty.unlink()
     wanted = [tool for tool in TOOLS if (requests / tool).is_file()]
-    commits = collect_commits(project, state, copy, run_dir, image) if copy else None
     if copy:
-        shutil.rmtree(copy, ignore_errors=True)
-    return result.returncode, receipt, {"output": result.stdout, "tools": wanted, "commits": commits}
+        export_commits(state, copy, run_dir, image)
+    return result.returncode, receipt, {"output": result.stdout, "tools": wanted,
+                                        "state": state, "run_dir": run_dir}
 
 
 # ---------------------------------------------------------------- receipts
@@ -540,6 +568,7 @@ def doctor(image):
         head = git(project, "rev-parse", "HEAD")
         _, receipt, extra = run_box(project, ["bash", "-c", DOCTOR, "doctor", str(Path.home())],
                                     image=image, allow=["api.anthropic.com", "box.localhost"], capture=True)
+        import_commits(project, extra["state"], extra["run_dir"], offer=False)
         lines = (extra["output"] or "").splitlines()
         results = [line.split("|", 1) for line in lines if "|" in line]
 
@@ -549,8 +578,8 @@ def doctor(image):
         check((project / ".git/config").read_text() == config
               and not (project / ".git/hooks/post-checkout").exists(), "your real git settings are untouched")
         branches = git(project, "for-each-ref", "--format=%(refname)", "refs/heads/tattlebox")
-        check(branches.endswith("/main") and git(project, "rev-parse", "main") == head
-              or (extra["commits"] or "").startswith("1 commit added"), "Claude's commits come back to you")
+        check(branches.endswith("/main") and git(project, "rev-parse", "main") == head,
+              "Claude's commits come back to you")
         check({("allowed", "api.anthropic.com"), ("blocked", "example.com")} <= hosts,
               "the receipt lists sites")
         check(receipt["files"]["added"] == ["touched.txt"] and receipt["hidden"] == [".env"],
@@ -594,12 +623,15 @@ def load_login():
 
 def log_in(image):
     """Log in from an empty box. The login goes into project boxes, and is never read back from one."""
-    say("log in once, for all your projects. Open the link below and approve it. If the browser "
-        "shows a code, paste it here. Claude then prints a long code starting with sk-ant-: copy that one.\n"
-        "No subscription? Press Ctrl+C, then paste an API key from platform.claude.com instead.\n")
-    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with tempfile.TemporaryDirectory(prefix="login-", dir=STATE) as empty:
-        run_box(empty, ["claude", "setup-token"], image=image, allow=CLAUDE_HOSTS)
+    say("log in once, for all your projects.")
+    if ask("Do you have a Claude subscription (Pro, Max, Team or Enterprise)?", True):
+        say("open the link below and approve it. If the browser shows a code, paste it here. Claude then "
+            "prints a long code starting with sk-ant-: copy that one.\n")
+        STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with tempfile.TemporaryDirectory(prefix="login-", dir=STATE) as empty:
+            run_box(empty, ["claude", "setup-token"], image=image, allow=CLAUDE_HOSTS)
+    else:
+        say("create an API key at https://platform.claude.com and copy it.")
     for _ in range(3):
         try:
             login = parse_login(getpass.getpass("\nPaste the code here (it stays invisible): "))
@@ -638,8 +670,9 @@ def session(project, words):
         code, receipt, extra = run_box(project, command, image=image, history=memory.id, login=login,
                                        allow=CLAUDE_HOSTS + memory.data["allow"], show=memory.data["show"])
         print_summary(receipt)
-        if extra["commits"]:
-            say(extra["commits"])
+        commits = import_commits(project, extra["state"], extra["run_dir"])
+        if commits:
+            say(commits)
         changed = False
         for tool in extra["tools"]:
             if tool not in memory.data["tools"] and ask(f"Claude asked for {TOOLS[tool][0]}. Add it?", True):
@@ -680,7 +713,7 @@ def main():
         Memory(project).path.unlink(missing_ok=True)
         return say("forgotten. tattlebox will ask again in this folder.")
     if first == "update":
-        ensure_image(update=True)
+        update_images()
         return say("up to date.")
     if first == "login":
         log_in(ensure_image())
@@ -692,6 +725,7 @@ def main():
     check_folder(project)
     if shutil.which("podman"):
         sweep()
+    forget_old_sessions()
     return session(project, words)
 
 

@@ -68,7 +68,7 @@ tattlebox forget     forget what you allowed in this folder
 Claude Code's optional telemetry is off in the box. To see what it does, run
 `TATTLEBOX_TELEMETRY=1 tattlebox`, then `tattlebox receipt`.
 
-Your answers are plain JSON in `~/.config/tattlebox/projects`. To let Claude read a hidden file, add its path to `show` there.
+Session records are deleted after 30 days. Your answers are plain JSON in `~/.config/tattlebox/projects`. To let Claude read a hidden file, add its path to `show` there.
 
 **Remove it:** run `./install.sh --uninstall`. To delete saved data too, remove `~/.local/state/tattlebox`,
 `~/.config/tattlebox`, and the Podman images and volumes whose names start with `tattlebox`.
