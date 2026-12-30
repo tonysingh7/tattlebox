@@ -42,7 +42,7 @@ Then run `tattlebox` in any project. The first run builds the box, which takes a
 tattlebox doctor
 ```
 
-This tries to break out of the box in 16 ways, checks that the receipt is right, and shows the results.
+This runs 18 checks: attempts to get around the box, its settings, and whether the receipt is right.
 
 ## See what telemetry does
 
