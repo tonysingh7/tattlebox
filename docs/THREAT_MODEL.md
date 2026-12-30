@@ -46,5 +46,7 @@ For code you believe is actively malicious, use a virtual machine.
   exact contents, so it cannot change unnoticed. Check where it came from with
   `gh attestation verify oci://<address in box/versions.json> --repo tonysingh7/tattlebox`. Claude Code is installed from
   Anthropic at a tested version, by Anthropic's own install script, which is not pinned. `tattlebox update` switches to
-  the newest Claude Code. Fedora packages in the base are only as fresh as the last release of tattlebox.
+  the newest Claude Code. The base does not fix itself: a new one is built and tested monthly,
+  released once the maintainer approves it, and reaches you when you run `tattlebox update`. That command asks GitHub for
+  the newest approved version, which is the only network request tattlebox makes for itself besides downloading the box.
 - **SELinux labels.** On SELinux systems, Podman relabels the project folder so the box can use it.

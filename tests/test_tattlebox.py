@@ -162,6 +162,13 @@ class Files(unittest.TestCase):
         box.forget_old_sessions()
         self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["20260101-commits", "20261231-new"])
 
+    def test_versions(self):
+        good = (ROOT / "box/versions.json").read_text()
+        self.assertIn("", box.read_versions(good)["base"])
+        for old, new in (("ghcr.io/tonysingh7", "ghcr.io/evil"), ('"claude": "', '"claude": "$(x)'), ("sha256:", "")):
+            with self.subTest(new), self.assertRaises(ValueError):
+                box.read_versions(good.replace(old, new))
+
     def test_host_names(self):
         self.assertTrue(box.valid_host("files.pythonhosted.org"))
         for bad in ("localhost", "1.2.3.4", "a b.com", "x.com\x1b[2J", "?"):

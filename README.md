@@ -97,7 +97,7 @@ or phone apps, and it can't flash USB devices. No sandbox is perfect: see the [t
 tattlebox shell      a plain shell in the box
 tattlebox receipt    details of the last session (add "share" for a version to paste)
 tattlebox doctor     test that the box really holds
-tattlebox update     get the latest Claude Code
+tattlebox update     get security fixes and the latest Claude Code
 tattlebox forget     forget what you allowed in this folder
 ```
 

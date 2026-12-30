@@ -2,6 +2,8 @@ name: base
 # Publishes the base image. It contains Fedora packages only, not Claude Code.
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '17 6 2 * *'  # monthly, for security fixes
   push:
     branches: [main]
     paths: [box/Basefile, .github/workflows/base.yml]
@@ -47,8 +49,56 @@ jobs:
           podman manifest create joined "docker://$IMAGE:$TAG-X64" "docker://$IMAGE:$TAG-ARM64"
           podman manifest push --all --digestfile digest joined "docker://$IMAGE:$TAG"
           echo "digest=$(cat digest)" >> "$GITHUB_OUTPUT"
+          mkdir out && cp digest "out/${{ matrix.kind }}"
           echo "${{ matrix.kind }} $IMAGE@$(cat digest)" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.join.outputs.digest }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.kind }}
+          path: out/
+  propose:
+    # Tests the new box, then leaves it on a branch. Nobody gets it until the owner merges.
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions: {contents: write, issues: write}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: digests
+          merge-multiple: true
+      - name: Point tattlebox at the new box and the newest Claude Code
+        run: |
+          python3 - <<'PY'
+          import datetime, json, pathlib, re, urllib.request
+          claude = urllib.request.urlopen("https://downloads.claude.ai/claude-code-releases/latest", timeout=30).read().decode().strip()
+          assert re.fullmatch(r"\d+\.\d+\.\d+", claude), claude
+          base = {}
+          for key, name in (("", "plain"), ("kicad", "kicad")):
+              digest = pathlib.Path("digests", name).read_text().strip()
+              assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest), digest
+              base[key] = "ghcr.io/tonysingh7/tattlebox-base@" + digest
+          pathlib.Path("box/versions.json").write_text(json.dumps(
+              {"released": datetime.date.today().isoformat(), "claude": claude, "base": base}, indent=2) + "\n")
+          PY
+          cat box/versions.json
+      - run: python3 tests/test_tattlebox.py && ./tattlebox doctor && python3 tests/test_sessions.py
+      - name: Leave it for approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branch="box-$(date +%Y-%m-%d)-$GITHUB_RUN_ID"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add box/versions.json
+          git commit -m "Box update: security fixes and the newest Claude Code"
+          git push origin "$branch"
+          gh issue create --title "Box update ready to approve ($(date +%Y-%m-%d))" --body "A fresh box with the latest security fixes was built and passed every check.
+
+          To release it, open this link, create the pull request and merge it:
+          $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1"

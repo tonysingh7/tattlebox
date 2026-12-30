@@ -13,9 +13,10 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
-VERSION = "0.5.1"
+VERSION = "0.6.0"
 BOX = Path(__file__).resolve().parent / "box"
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "tattlebox"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "tattlebox"
@@ -25,7 +26,7 @@ HELP = """usage: tattlebox [anything you would pass to claude]
   tattlebox shell      a plain shell in the box
   tattlebox receipt    details of the last session (add "share" for a version to paste)
   tattlebox doctor     test that the box really holds
-  tattlebox update     get the latest Claude Code
+  tattlebox update     get security fixes and the latest Claude Code
   tattlebox forget     forget what you allowed in this folder"""
 
 CLAUDE_HOSTS = ["api.anthropic.com", "claude.ai", "claude.com", "platform.claude.com"]
@@ -383,6 +384,50 @@ LIMITS = ["--userns=keep-id:uid=1000,gid=1000", "--cap-drop=all", "--security-op
           "--http-proxy=false", "--pids-limit=4096", "--hostname=tattlebox"]
 
 
+VERSIONS_URL = "https://raw.githubusercontent.com/tonysingh7/tattlebox/main/box/versions.json"
+
+
+def read_versions(text):
+    """The box and Claude versions to use. Refuses anything that is not exactly the expected shape."""
+    data = json.loads(text)
+    good = (re.fullmatch(r"\d{4}-\d\d-\d\d", data["released"]) and re.fullmatch(r"\d+\.\d+\.\d+", data["claude"])
+            and data["base"].keys() <= {"", *TOOLS}
+            and all(re.fullmatch(r"ghcr\.io/tonysingh7/tattlebox-base@sha256:[0-9a-f]{64}", address)
+                    for address in data["base"].values()))
+    if not good:
+        raise ValueError("unexpected content")
+    return data
+
+
+def current_versions():
+    """The newer of what came with tattlebox and what the last update fetched."""
+    found = [read_versions((BOX / "versions.json").read_text())]
+    try:
+        found.append(read_versions((CONFIG / "versions.json").read_text()))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return max(found, key=lambda versions: versions["released"])
+
+
+def fetch_versions():
+    """Ask GitHub for the newest approved box. This is tattlebox's only request of its own."""
+    try:
+        with urllib.request.urlopen(VERSIONS_URL, timeout=15) as reply:
+            text = reply.read(10_000).decode()
+        read_versions(text)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return say("could not check for a newer box, so only Claude Code will be updated.")
+    CONFIG.mkdir(parents=True, exist_ok=True, mode=0o700)
+    (CONFIG / "versions.json").write_text(text)
+
+
+def remind_if_old(days=60):
+    updated = CONFIG / "updated"
+    released = time.mktime(time.strptime(current_versions()["released"], "%Y-%m-%d"))
+    if max(released, updated.stat().st_mtime if updated.exists() else 0) < time.time() - days * 86400:
+        say("your box is over two months old. For security fixes, run: tattlebox update")
+
+
 def boxes():
     """Every box on this computer, and which tools it has."""
     listed = json.loads(podman("images", "--format", "json", "localhost/tattlebox").stdout or "[]")
@@ -392,6 +437,7 @@ def boxes():
 
 def update_images():
     """Rebuild every kind of box in use with the latest Claude Code."""
+    fetch_versions()
     kinds = set(boxes().values())
     kinds = [[tool for tool in kind.split(",") if tool in TOOLS] for kind in sorted(kinds | {""})]
     for index, kind in enumerate(kinds):
@@ -441,11 +487,11 @@ def ensure_image(tools=(), update=False):
         CONFIG.mkdir(parents=True, exist_ok=True, mode=0o700)
         stamp_file.write_text(datetime.datetime.now().isoformat(timespec="seconds"))
     stamp = stamp_file.read_text().strip() if stamp_file.exists() else ""
-    versions = json.loads((BOX / "versions.json").read_text())
+    versions = current_versions()
     claude = "latest" if stamp else versions["claude"]  # the tested version, until you run update
     tools = sorted(tools)
-    content = b"".join((BOX / f).read_bytes() for f in ("Basefile", "Containerfile", "versions.json", "proxy.py", "need"))
-    digest = hashlib.sha256(content + repr((tools, stamp)).encode()).hexdigest()[:12]
+    content = b"".join((BOX / f).read_bytes() for f in ("Basefile", "Containerfile", "proxy.py", "need"))
+    digest = hashlib.sha256(content + repr((tools, stamp, versions)).encode()).hexdigest()[:12]
     tag = f"localhost/tattlebox:{digest}"
     if podman("image", "exists", tag, check=False).returncode:
         extra = " with " + " and ".join(tools) if tools else ""
@@ -901,6 +947,7 @@ def main():
     if shutil.which("podman"):
         sweep()
     forget_old_sessions()
+    remind_if_old()
     return session(project, words)
 
 
