@@ -41,6 +41,41 @@ def is_public(address):
     return ip.is_global and not ip.is_multicast
 
 
+def server_name(hello):
+    """The server name in a TLS ClientHello handshake message, or None."""
+    try:
+        if hello[0] != 1:
+            return None
+        at = 4 + 2 + 32
+        at += 1 + hello[at]
+        at += 2 + int.from_bytes(hello[at:at + 2], "big")
+        at += 1 + hello[at]
+        end = at + 2 + int.from_bytes(hello[at:at + 2], "big")
+        at += 2
+        while at + 4 <= min(end, len(hello)):
+            kind, size = (int.from_bytes(hello[i:i + 2], "big") for i in (at, at + 2))
+            if kind == 0:
+                length = int.from_bytes(hello[at + 7:at + 9], "big")
+                return normalize(hello[at + 9:at + 9 + length].decode("ascii"))
+            at += 4 + size
+    except (IndexError, UnicodeDecodeError):
+        pass
+    return None
+
+
+async def read_hello(reader):
+    """Read the first TLS message. Returns the raw bytes and the name inside."""
+    raw = message = b""
+    while len(message) < 4 or len(message) < 4 + int.from_bytes(message[1:4], "big"):
+        header = await reader.readexactly(5)
+        size = int.from_bytes(header[3:5], "big")
+        if header[0] != 22 or not 0 < size <= 16640 or len(raw) > 65536:
+            return raw + header, None
+        body = await reader.readexactly(size)
+        raw, message = raw + header + body, message + body
+    return raw, server_name(message)
+
+
 class Proxy:
     def __init__(self, patterns, log_path):
         self.patterns = patterns
@@ -102,6 +137,12 @@ class Proxy:
                 return await writer.drain()
             writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await writer.drain()
+            hello, name = await asyncio.wait_for(read_hello(reader), 15)
+            if name != entry["host"]:
+                entry["blocked"] = "the encrypted request was for a different site"
+                return
+            upstream.write(hello)
+            entry["sent"] = len(hello)
             await asyncio.gather(self.pump(reader, upstream, entry, "sent"),
                                  self.pump(up_reader, writer, entry, "received"))
         except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError,

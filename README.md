@@ -1,99 +1,79 @@
 # tattlebox
 
-**Run your AI coding agent in a box. Get a receipt of what it touched.**
+**One command. Claude can build, but it can't roam.**
 
-```
-$ cd my-project
-$ tattlebox
-  ...Claude Code runs as normal...
-
------ tattlebox receipt -----
-Network
-  allowed  api.anthropic.com     14x  1.2 MB sent, 310.4 KB received
-  blocked  example.com            1x  not on the allowlist
-Files    1 added, 2 changed, 0 deleted
-Hidden   .env
-Check    can run code on your machine, review first: package.json
+```sh
+cd my-project
+tattlebox
 ```
 
-*(Illustrative output. Run it to get your own.)*
+That is Claude Code, as usual, inside a sealed box on your computer. It can work on this project.
+It can't see your other files, your keys or your home network. When you leave, it tells on itself:
+
+```
+tattlebox: files: 1 added, 0 changed, 0 deleted. Contacted 0 sites (0 B sent), blocked 1.
+Claude tried to reach example.com. Allow it in this project from now on? [y/N]
+```
 
 ## Install
 
-Needs Linux, Podman, Python 3 and git. No sudo, no daemon, no Python packages.
+Linux, with Podman, Python 3 and git. No sudo and no background service.
 
 ```sh
 git clone https://github.com/tonysingh7/tattlebox && cd tattlebox && ./install.sh
 ```
 
-Then run `tattlebox` in any project. The first run builds the box, which takes a few minutes.
+The first run sets up the box, which takes a few minutes. You log in to Claude once.
 
-## What it does
+## What you get
 
-- **Hides your computer.** The agent sees the current project, not your home folder, SSH keys or other repos.
-- **Controls the network.** The only way out is a logging proxy with an allowlist. Your home network is unreachable.
-- **Hides secrets.** `.env`, private keys and similar files look empty to the agent.
-- **Protects git.** `.git` is read-only, so the agent cannot plant hooks that run later on your machine.
-- **Tells on it.** Every session ends with a receipt, saved in `~/.local/state/tattlebox`.
+- **Your files stay yours.** Claude sees one folder. `.env` files and private keys in it look empty.
+- **A guarded door.** Only Claude's own sites are reachable. You get one question about anything else.
+- **Safe commits.** Claude commits to a copy of your repository, and you choose whether to keep them.
+  Git hooks and settings it plants are left behind.
+- **Tools when needed.** Python and Node are included. KiCad and ARM compilers are offered when a project uses them.
+- **A receipt.** `tattlebox receipt` shows every site and file from the last session.
 
-## Don't trust this README
+This board was generated, checked and exported to Gerbers inside the box, with no sites contacted
+([source](examples/led-board/board.py)):
+
+<img src="docs/led-board.png" alt="3D render of a small circuit board with a two-pin header, a resistor and an LED" width="420">
+
+## Don't trust us, test it
 
 ```sh
 tattlebox doctor
 ```
 
-This runs 18 checks: attempts to get around the box, its settings, and whether the receipt is right.
-
-## See what telemetry does
-
-Optional agent telemetry is off by default. Turn it on for one session and compare:
-
-```sh
-tattlebox -- -p "say hi"
-tattlebox --telemetry -- -p "say hi"
-tattlebox receipt --markdown    # a version to share, without file names
-```
-
-## Commands
-
-| Command | |
-|---|---|
-| `tattlebox [-- ARGS]` | run Claude Code here |
-| `tattlebox shell` | open a shell in the box |
-| `tattlebox allow HOST` | allow a host in every project |
-| `tattlebox --allow HOST` | allow a host for one session |
-| `tattlebox --show FILE` | don't hide this file |
-| `tattlebox --commits` | let the agent commit (weaker protection) |
-| `tattlebox hosts` / `receipt` / `doctor` | list allowed hosts / show the last receipt / test the box |
-| `tattlebox update` / `clean` | rebuild with the latest agent / remove leftovers from a crash |
-
-Package registries are blocked until you allow them, for example `tattlebox allow pypi.org`.
+It tries to escape, sneak data out, uncover secrets and tamper with git, then prints what happened.
 
 ## What it can't do
 
-It shows **where** data goes and **how much**, not **what is in it**. Your prompts and any files
-the agent reads still go to the AI provider. Hidden data sent to an allowed address would show up
-only as bytes. It does not cover desktop or phone apps. Read [THREAT_MODEL.md](THREAT_MODEL.md).
+Claude still has to talk to Anthropic, so **anything Claude reads in this project can be sent there**.
+tattlebox shows where data goes and how much, not what is inside. It doesn't cover the Claude desktop
+or phone apps, and it can't flash USB devices. No sandbox is perfect: see the [threat model](docs/THREAT_MODEL.md).
 
-## Why
+## Everything else
 
-In December 2026, Anthropic [ended a hidden device-data test](https://www.cnbc.com/2026/12/29/anthropic-claude-desktop-fraud-test-privacy-backlash.html)
-in Claude Desktop after a backlash. tattlebox would not have caught that: it was a different app.
-But agents run with your permissions, and you should be able to check them without taking anyone's word.
-
-## Similar projects
-
-[agent-sandbox](https://github.com/mattolson/agent-sandbox) covers more agents, and
-[ccbox](https://github.com/guimou/ccbox) is another Podman box for Claude Code.
-tattlebox aims to be small enough to read in one sitting, with a receipt at the end.
-
-## Uninstall
-
-```sh
-./install.sh --uninstall
-podman volume rm tattlebox-claude                        # saved login
-podman rmi $(podman images -q localhost/tattlebox)       # the box
-rm -r ~/.local/state/tattlebox ~/.config/tattlebox       # receipts and allowlist
 ```
+tattlebox shell      a plain shell in the box
+tattlebox receipt    details of the last session (add "share" for a version to paste)
+tattlebox doctor     test that the box really holds
+tattlebox update     get the latest Claude Code
+tattlebox forget     forget what you allowed in this folder
+```
+
+Claude Code's optional telemetry is off in the box. To see what it does, run
+`TATTLEBOX_TELEMETRY=1 tattlebox`, then `tattlebox receipt`.
+
+Your answers are plain JSON in `~/.config/tattlebox/projects`. To let Claude read a hidden file, add its path to `show` there.
+
+**Remove it:** run `./install.sh --uninstall`. To delete saved data too, remove `~/.local/state/tattlebox`,
+`~/.config/tattlebox`, and the Podman images and volumes whose names start with `tattlebox`.
+
+**Similar projects:** [agent-sandbox](https://github.com/mattolson/agent-sandbox) covers more agents;
+[ccbox](https://github.com/guimou/ccbox) is another Podman box for Claude Code.
+
+**Help wanted:** testers on macOS and Windows, and support for other agents.
 
 MIT licensed. Not affiliated with or endorsed by Anthropic.

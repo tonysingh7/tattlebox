@@ -1,0 +1,6 @@
+#!/bin/sh
+# Runs inside the box. Asks tattlebox, on the outside, to add tools after this session.
+case "$1" in
+  kicad|firmware) touch "/request/$1" && echo "Requested $1. Ask the user to type /exit: tattlebox will offer to add it, then resume this conversation." ;;
+  *) echo "usage: need kicad|firmware   (python, node and make are already here)" >&2; exit 2 ;;
+esac

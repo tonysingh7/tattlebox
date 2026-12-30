@@ -39,6 +39,24 @@ class ProxyRules(unittest.TestCase):
             self.assertTrue(proxy.is_public(ip), ip)
 
 
+class ServerName(unittest.TestCase):
+    def hello(self, name):
+        import ssl
+        outgoing = ssl.MemoryBIO()
+        tls = ssl.create_default_context().wrap_bio(ssl.MemoryBIO(), outgoing, server_hostname=name)
+        with self.assertRaises(ssl.SSLWantReadError):
+            tls.do_handshake()
+        return outgoing.read()
+
+    def test_reads_the_name(self):
+        self.assertEqual(proxy.server_name(self.hello("api.example.com")[5:]), "api.example.com")
+
+    def test_garbage(self):
+        good = self.hello("api.example.com")[5:]
+        for data in (b"", b"\x01", b"GET / HTTP/1.1", good[:60]):
+            self.assertIsNone(proxy.server_name(data))
+
+
 class Files(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -67,7 +85,25 @@ class Files(unittest.TestCase):
     def test_git_symlink_is_refused(self):
         (self.dir / ".git").symlink_to("/")
         with self.assertRaises(SystemExit):
-            box.git_mounts(self.dir, False)
+            box.copy_git(self.dir, self.dir)
+
+    def test_credentials_are_stripped(self):
+        text = '[remote "o"]\n\turl = https://me:pw@host/x.git\n[http]\n\textraheader = AUTH abc\n'
+        self.assertEqual(box.strip_credentials(text),
+                         '[remote "o"]\n\turl = https://host/x.git\n[http]\n')
+
+    def test_nested_repos(self):
+        self.put(".git/config"), self.put("a/.git/config"), self.put("b/HEAD"), self.put("b/objects/x")
+        self.assertEqual(box.nested_repos(self.dir), {"a", "b"})
+
+    def test_tool_detection(self):
+        self.put("hw/x.kicad_pro")
+        self.assertEqual(box.detect_tools(self.dir), {"kicad"})
+
+    def test_host_names(self):
+        self.assertTrue(box.valid_host("files.pythonhosted.org"))
+        for bad in ("localhost", "1.2.3.4", "a b.com", "x.com\x1b[2J", "?"):
+            self.assertFalse(box.valid_host(bad), bad)
 
     def test_summary(self):
         entry = {"host": "a.com", "sent": 5, "received": 7}
