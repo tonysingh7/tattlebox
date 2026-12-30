@@ -57,6 +57,49 @@ class ServerName(unittest.TestCase):
             self.assertIsNone(proxy.server_name(data))
 
 
+class Requests(unittest.TestCase):
+    def parse(self, data):
+        import asyncio
+        opened = proxy.Opened.__new__(proxy.Opened)
+        opened.buffer = bytearray()
+        opened.hold(data)
+
+        async def more():
+            raise EOFError
+        opened.more = more
+        try:
+            return asyncio.run(opened.request())
+        finally:
+            opened.release()
+
+    HEAD = b"POST /v1/x?q=1 HTTP/1.1\r\nHost: api.anthropic.com\r\n"
+
+    def test_plain_requests(self):
+        import gzip
+        raw = self.HEAD + b"Content-Length: 5\r\n\r\nhello"
+        self.assertEqual(self.parse(raw), (raw, "POST", "/v1/x", b"hello"))
+        raw = self.HEAD + b"Transfer-Encoding: chunked\r\n\r\n3\r\nhel\r\n2\r\nlo\r\n0\r\n\r\n"
+        self.assertEqual(self.parse(raw), (raw, "POST", "/v1/x", b"hello"))
+        packed = gzip.compress(b"hello")
+        raw = self.HEAD + b"Content-Encoding: gzip\r\nContent-Length: %d\r\n\r\n" % len(packed) + packed
+        self.assertEqual(self.parse(raw)[3], b"hello")
+        self.assertEqual(proxy.Opened.held, 0)
+
+    def test_ambiguous_requests_are_refused(self):
+        for extra in (b"X: a\nContent-Length: 5\r\n", b"Content-Length : 5\r\n", b" Content-Length: 5\r\n",
+                      b"\xa0Content-Length: 5\r\n", b"\x0bContent-Length: 5\r\n", b"Content-Length: +5\r\n",
+                      b"Content-Length: 5\r\nContent-Length: 5\r\n", b"Upgrade: websocket\r\n",
+                      b"Content-Length: 5\r\nTransfer-Encoding: chunked\r\n", b"Host: evil.com\r\n",
+                      b"Content-Encoding: gzip\r\nContent-Encoding: identity\r\n", b"Content-Encoding: br\r\n"):
+            with self.subTest(extra), self.assertRaises(ValueError):
+                self.parse(self.HEAD + extra + b"\r\nhello")
+        for size in (b"0x5", b"+5", b"0_5", b" 5 ", b"5;x"):
+            with self.subTest(size), self.assertRaises(ValueError):
+                self.parse(self.HEAD + b"Transfer-Encoding: chunked\r\n\r\n" + size + b"\r\nhello\r\n0\r\n\r\n")
+        with self.assertRaises(ValueError):
+            self.parse(b"POST /v1/x HTTP/1.1\r\nHost: other.com\r\n\r\n")
+
+
 class Files(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -128,18 +171,27 @@ class Files(unittest.TestCase):
         entry = {"host": "a.com", "sent": 5, "received": 7}
         self.put("log", "\n".join(map(json.dumps, [entry, entry, {**entry, "host": "b.com",
                                                                   "blocked": "no"}])))
-        rows = box.summarize(self.dir / "log")
+        rows = box.summarize(box.read_log(self.dir / "log")[0])
         self.assertEqual([(r["status"], r["host"], r["connections"], r["sent"]) for r in rows],
                          [("allowed", "a.com", 2, 10), ("blocked", "b.com", 1, 5)])
 
     def test_every_block_reason_is_kept(self):
         entry = {"host": "a.com", "sent": 0, "received": 0}
         self.put("log", "\n".join(json.dumps({**entry, "blocked": why}) for why in ("one", "two")))
-        self.assertEqual({r["reason"] for r in box.summarize(self.dir / "log")}, {"one", "two"})
+        self.assertEqual({r["reason"] for r in box.summarize(box.read_log(self.dir / "log")[0])}, {"one", "two"})
 
     def test_secret_values(self):
-        self.put(".env", "MODE=development\nTOKEN=abcd1234efgh5678ij\nURL=short\n")
-        self.assertEqual(box.secret_values(self.dir, [".env"]), ["abcd1234efgh5678ij"])
+        self.put(".env", "MODE=development\nID=abcd1234efgh5678ij\ndb_password=p4ss!wd&x\nURL=short\n"
+                 "ANTHROPIC_MODEL=claude-sonnet-4-5-20250929\nNODE_OPTIONS=--max-old-space-size=4096\n"
+                 'export API_KEY="correcthorsebattery"\n')
+        self.assertEqual({v for _, v in box.secret_values(self.dir, [".env"])},
+                         {"abcd1234efgh5678ij", "p4ss!wd&x", "correcthorsebattery"})
+
+    def test_cut_short_record(self):
+        self.put("log", '{"id": 1, "host": "a", "sent": 0}\n{"id": 1, "host": "a", "sent": 9}\n{"id": 2, "ho')
+        self.assertEqual(box.read_log(self.dir / "log"), ([{"id": 1, "host": "a", "sent": 9}], False))
+        self.put("log", '{"end": true}\n')
+        self.assertEqual(box.read_log(self.dir / "log"), ([], True))
 
     def test_terminal_escapes_are_removed(self):
         self.assertEqual(box.clean_text("a\x1b[2Jb\n"), "a?[2Jb?")

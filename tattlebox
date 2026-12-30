@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 BOX = Path(__file__).resolve().parent / "box"
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "tattlebox"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "tattlebox"
@@ -117,18 +117,21 @@ def find_secrets(project, show=()):
 
 
 def secret_values(project, hidden):
-    """Values worth stopping if they try to leave: long, random-looking, from hidden files."""
-    found = set()
+    """(file, value) pairs worth stopping if they try to leave: passwords and random-looking strings."""
+    found = {}
     for name in hidden:
         try:
             text = (project / name).read_text(errors="ignore")[:1_000_000]
         except OSError:
             continue
-        for value in re.findall(r"[A-Za-z0-9_+/=.~-]{16,}", text):
-            value = value.split("=", 1)[1] if re.match(r"[A-Z0-9_]+=.", value) else value
-            if len(value) >= 16 and re.search(r"\d", value) and re.search(r"[A-Za-z]", value):
-                found.add(value)
-    return sorted(found)[:2000]
+        named = re.findall(r"""(?im)^[^\S\n]*(?:export\s+)?["']?[\w.-]*(?:pass|secret|token|key|credential|auth)[\w.-]*["']?"""
+                           r"""\s*[=:]\s*["']?([^\s"']{8,})""", text)
+        random = [value for value in re.findall(r"[A-Za-z0-9_+/.~-]{16,}", text)
+                  if re.search(r"\d", value) and re.search(r"[A-Za-z]", value)]
+        for value in named + random:
+            if not value.startswith(("claude-", "-", "$", "/", "./", "http://", "https://")):
+                found.setdefault(value, clean_text(name).replace("\t", " "))
+    return sorted((name, value) for value, name in found.items())[:2000]
 
 
 def snapshot(project):
@@ -423,7 +426,10 @@ def ensure_image(tools=(), update=False):
 
 
 def sweep():
-    """Remove containers and networks left behind by a session that was killed."""
+    """Remove containers, networks and secrets left behind by a session that was killed."""
+    for path in STATE.glob("20*-*/secrets"):  # only needed for the first seconds of a session
+        if path.stat().st_mtime < time.time() - 120:
+            path.unlink(missing_ok=True)
     def dead(labels):
         pid = (labels or {}).get("tattlebox.pid")
         return pid is not None and not Path(f"/proc/{pid}").exists()
@@ -443,14 +449,30 @@ def forget_old_sessions(days=30):
             shutil.rmtree(path, ignore_errors=True)
 
 
-def summarize(log):
+def read_log(log):
+    """The guard's record, and whether it is complete."""
+    entries, complete = {}, False
+    for number, line in enumerate(log.read_text().splitlines() if log.exists() else []):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if entry.get("end"):
+            complete = True
+        else:
+            entries[entry.get("id", -number)] = entry
+    return list(entries.values()), complete
+
+
+def summarize(entries):
     hosts = {}
-    for line in log.read_text().splitlines() if log.exists() else []:
-        entry = json.loads(line)
+    for entry in entries:
         kind = "blocked" if "blocked" in entry else "allowed"
         row = hosts.setdefault((kind, entry["host"], entry.get("blocked", "")),
                                {"status": kind, "host": entry["host"], "connections": 0, "sent": 0,
-                                "received": 0, "reason": entry.get("blocked", ""), "requests": {}})
+                                "received": 0, "reason": entry.get("blocked", ""), "requests": {}, "files": []})
+        if entry.get("file") and entry["file"] not in row["files"]:
+            row["files"].append(entry["file"])
         for request, (count, size) in entry.get("requests", {}).items():
             total = row["requests"].setdefault(request, [0, 0])
             total[0] += count
@@ -486,8 +508,6 @@ def run_box(project, command, *, image, allow=(), show=(), history=None, capture
     requests.mkdir()
     empty.touch()
     secrets = run_dir / "secrets"
-    secrets.touch(mode=0o600)
-    secrets.write_text("\n".join(secret_values(project, hidden)))
     name = "tattlebox-" + run_dir.name[-8:].replace("_", "x").lower()
     inside, outside, proxy = f"{name}-in", f"{name}-out", f"{name}-proxy"
     labels = ["--label", f"tattlebox.pid={os.getpid()}"]
@@ -497,10 +517,12 @@ def run_box(project, command, *, image, allow=(), show=(), history=None, capture
         (run_dir / "session.json").write_text(json.dumps({"project": str(project), "state": state}))
     before, repos, started = snapshot(project), nested_repos(project), time.time()
     try:
+        secrets.touch(mode=0o600)
+        secrets.write_text("\n".join(f"{name}\t{value}" for name, value in secret_values(project, hidden)))
         podman("network", "create", "--internal", "--disable-dns", *labels, inside)
         podman("network", "create", *labels, outside)
         podman("run", "-d", "--rm", "--name", proxy, *labels, *LIMITS, "--read-only",
-               "--network", inside, "--network", outside,
+               "--memory=1g", "--network", inside, "--network", outside,
                "-e", "TATTLEBOX_ALLOW=" + ",".join(allow), "-v", f"{logs}:/log:Z",
                "-v", f"{secrets}:/secrets:ro,Z", "-e", "TATTLEBOX_KEEP=" + os.environ.get("TATTLEBOX_KEEP", ""),
                image, "python3", "-I", "/opt/tattlebox/proxy.py", "/log")
@@ -534,7 +556,7 @@ def run_box(project, command, *, image, allow=(), show=(), history=None, capture
                                 stdout=subprocess.PIPE if capture else None)
     finally:
         podman("rm", "-f", "-t", "0", f"{name}-agent", check=False)
-        podman("stop", "-t", "3", proxy, check=False)
+        podman("stop", "-t", "10", proxy, check=False)
         podman("rm", "-f", proxy, check=False)
         podman("network", "rm", "-f", inside, outside, check=False)
         secrets.unlink(missing_ok=True)
@@ -552,10 +574,13 @@ def run_box(project, command, *, image, allow=(), show=(), history=None, capture
     if risky:
         warnings.append("these can run code on your computer, look before you run them: "
                         + ", ".join(risky[:6]) + (" ..." if len(risky) > 6 else ""))
+    entries, complete = read_log(logs / "connections.jsonl")
+    if not complete:
+        warnings.append("the network guard stopped early, so the list of sites may be incomplete")
     receipt = {"started": time.strftime("%Y-%m-%d %H:%M", time.localtime(started)),
                "seconds": round(time.time() - started), "project": str(project),
                "exit_code": result.returncode, "files": files, "hidden": hidden,
-               "network": summarize(logs / "connections.jsonl"), "warnings": warnings}
+               "network": summarize(entries), "warnings": warnings}
     (run_dir / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     empty.unlink()
     wanted = [tool for tool in TOOLS if (requests / tool).is_file()]
@@ -591,14 +616,15 @@ def describe(request):
 def print_summary(receipt):
     allowed = [r for r in receipt["network"] if r["status"] == "allowed"]
     blocked = [r for r in receipt["network"] if r["status"] == "blocked"]
-    if not allowed and not blocked and not any(receipt["files"].values()):
+    if not allowed and not blocked and not receipt["warnings"] and not any(receipt["files"].values()):
         return
     print()
     say(f"files: {file_counts(receipt)}. Contacted {plural(len(allowed), 'site')} "
         f"({human(sum(r['sent'] for r in allowed))} sent), blocked {len(blocked)}.")
     for row in blocked:
         if "secret" in row["reason"]:
-            say(f"STOPPED a request to {clean_text(row['host'])}: {row['reason']}.")
+            say(f"STOPPED a request to {clean_text(row['host'])}: it contained a secret from "
+                f"{clean_text(', '.join(row['files']))}.")
     for warning in receipt["warnings"]:
         say("CHECK: " + clean_text(warning))
 
@@ -791,6 +817,10 @@ def session(project, words):
                 changed = True
         blocked = [r for r in receipt["network"] if r["reason"] == "not on the allowlist"
                    and valid_host(r["host"]) and r["host"] not in memory.data["deny"]]
+        for name in {name for row in receipt["network"] for name in row["files"]} & set(receipt["hidden"]):
+            if ask(f"If {clean_text(name)} is safe for Claude to read, tattlebox can stop hiding it. Do that?", False):
+                memory.add("show", name)
+                changed = True
         hosts = [row["host"] for row in blocked[:8]]
         if hosts and interactive():
             allowed = ask(f"Claude tried to reach {', '.join(hosts)}. Allow in this project from now on?", False)

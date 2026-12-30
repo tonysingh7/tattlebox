@@ -27,7 +27,8 @@ Linux, with Podman, Python 3 and git. No sudo and no background service.
 git clone https://github.com/tonysingh7/tattlebox && cd tattlebox && ./install.sh
 ```
 
-The first run sets up the box, which takes a few minutes. Claude asks you to log in once per project, on its own login screen; tattlebox never handles your login.
+The first run sets up the box, which takes a few minutes. Claude asks you to log in once per project, on its own login screen. Your login passes through
+tattlebox's guard on your computer, unchanged, and is never saved or logged by it.
 
 ## How it works
 
@@ -43,7 +44,8 @@ The first run sets up the box, which takes a few minutes. Claude asks you to log
 - **Tools when needed.** Python and Node are included. KiCad and ARM compilers are offered when a project uses them.
 - **A receipt.** `tattlebox receipt` shows the files changed, the sites contacted, and what kind of requests were
   sent to Claude: chat, telemetry, account and so on.
-- **A leak stopper.** If a password from a hidden file turns up in a request to Claude, the request is stopped.
+- **A leak stopper.** If a password or key from a hidden file turns up in a request to Claude, the request is
+  stopped. It recognizes common formats, not every possible secret.
 
 This board was generated, checked and exported to Gerbers inside the box, with no sites contacted
 ([source](examples/led-board/board.py)):
@@ -99,8 +101,8 @@ tattlebox forget     forget what you allowed in this folder
 ```
 
 Claude Code's optional telemetry is off in the box. To see what it does, run
-`TATTLEBOX_TELEMETRY=1 tattlebox`, then `tattlebox receipt`. Add `TATTLEBOX_KEEP=1` to also save the exact contents
-of every request in `~/.local/state/tattlebox`, for you to read. These include your chats.
+`TATTLEBOX_TELEMETRY=1 tattlebox`, then `tattlebox receipt`. Add `TATTLEBOX_KEEP=1` to also save the contents
+of the first 500 requests (without headers) in `~/.local/state/tattlebox`, for you to read. These include your chats.
 
 Session records are deleted after 30 days. Your answers are plain JSON in `~/.config/tattlebox/projects`. To let Claude read a hidden file, add its path to `show` there.
 

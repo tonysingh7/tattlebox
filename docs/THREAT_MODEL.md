@@ -21,7 +21,8 @@ For code you believe is actively malicious, use a virtual machine.
 - **Allowed sites are exits.** What the agent can read, it can send to an allowed site, including its own
   login token. Allowing a site such as `github.com` or a package registry adds an exit.
 - **Inspection is limited.** Only `api.anthropic.com` is opened; for other sites the proxy sees names and sizes. Secrets are
-  matched as plain text of 16 characters or more, so encoding or splitting one gets past it. Routing tricks inside an encrypted
+  recognized by name (such as `API_KEY=`) or by looking random, and matched as plain text. Unusual ones are missed, and
+  encoding or splitting one gets past the check. Routing tricks inside an encrypted
   connection to a shared CDN are not detected.
 - **Secrets are found by filename.** Secrets in other files, in git history, or created during the session
   are visible. `node_modules`, `.venv`, `venv` and `.git` are not searched.
@@ -35,6 +36,9 @@ For code you believe is actively malicious, use a virtual machine.
   `tattlebox-home-...` Podman volume to start clean.
 - **The login lives in the box.** Each project has its own, made on Claude's own login screen. A hostile project can
   read its own login but not another project's. Revoke it in your Claude account if in doubt.
+- **The record can be cut short, but not silently.** Hostile code could try to crash the guard. That also cuts off the
+  network, and the summary then warns that the list may be incomplete.
+- **Only plain HTTP/1.1 requests reach Claude's API.** WebSockets and anything ambiguous are refused.
 - **The box is not anonymous.** The agent can see hardware details such as the CPU model and kernel
   version, and sites it contacts see your public IP address.
 - **File changes are found by size, time and mode.** An agent that restores all three can hide an edit.
