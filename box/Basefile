@@ -1,0 +1,9 @@
+# Everything the box needs except Claude Code. Published ready-made by .github/workflows/base.yml.
+FROM registry.fedoraproject.org/fedora@sha256:6c31b01881a9df4df772618565cce0d229b7093a120b4d16d6ad809d29a13553
+RUN dnf install -y --setopt=install_weak_deps=False \
+      git ripgrep curl which file procps-ng make openssl python3 python3-pip nodejs npm && dnf clean all
+ARG TOOLS=""
+RUN --mount=type=cache,target=/var/cache/libdnf5 \
+    [ -z "$TOOLS" ] || dnf install -y --setopt=install_weak_deps=False --setopt=keepcache=True $TOOLS
+RUN useradd -m -u 1000 dev && mkdir /request
+LABEL tattlebox.base=1 org.opencontainers.image.source=https://github.com/tonysingh7/tattlebox

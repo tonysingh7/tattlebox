@@ -1,16 +1,11 @@
-FROM registry.fedoraproject.org/fedora:latest
-RUN dnf install -y --setopt=install_weak_deps=False \
-      git ripgrep curl which file procps-ng make python3 python3-pip nodejs npm && dnf clean all
-# Big optional tools. They sit below the agent so that updating it does not download them again.
-ARG TOOLS=""
-RUN --mount=type=cache,target=/var/cache/libdnf5 \
-    [ -z "$TOOLS" ] || dnf install -y --setopt=install_weak_deps=False --setopt=keepcache=True $TOOLS
-RUN dnf install -y openssl && dnf clean all
-RUN useradd -m -u 1000 dev && mkdir /request
+# Built on your computer: Claude Code comes straight from Anthropic, on top of the base.
+ARG BASE
+FROM ${BASE}
 COPY need /usr/local/bin/need
 COPY proxy.py /opt/tattlebox/proxy.py
 USER dev
 ENV PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin CLAUDE_CONFIG_DIR=/home/dev/.claude
+ARG CLAUDE
 ARG UPDATED=""
-RUN mkdir -p /home/dev/.claude && echo "$UPDATED" && curl -fsSL https://claude.ai/install.sh | bash
+RUN mkdir -p /home/dev/.claude && echo "$UPDATED" && curl -fsSL https://claude.ai/install.sh | bash -s "$CLAUDE"
 WORKDIR /work

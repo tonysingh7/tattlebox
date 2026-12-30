@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 BOX = Path(__file__).resolve().parent / "box"
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "tattlebox"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "tattlebox"
@@ -395,6 +395,33 @@ def update_images():
         podman("rmi", name, check=False)  # refuses, harmlessly, if a session still uses it
 
 
+def logged(*args):
+    """Run Podman with its output in the setup log. True if it worked."""
+    with open(STATE / "build.log", "a") as handle:
+        return subprocess.run(["podman", *map(str, args)], stdout=handle, stderr=subprocess.STDOUT).returncode == 0
+
+
+def setup_failed():
+    log = STATE / "build.log"
+    tail = "\n".join(log.read_text(errors="replace").splitlines()[-8:])
+    die(f"setup failed. Check your connection and run the same command again.\n{tail}\nFull log: {log}")
+
+
+def ensure_base(tools, versions):
+    """The box without Claude: the published one, identified by its exact contents, or built here."""
+    ready = versions["base"].get(",".join(tools))
+    if ready and (podman("image", "exists", ready, check=False).returncode == 0 or logged("pull", ready)):
+        return ready
+    packages = " ".join(TOOLS[tool][1] for tool in tools)
+    digest = hashlib.sha256((BOX / "Basefile").read_bytes() + packages.encode()).hexdigest()[:12]
+    tag = f"localhost/tattlebox-base:{digest}"
+    if podman("image", "exists", tag, check=False).returncode:
+        say("no ready-made box for this, so building it here. That takes longer...")
+        if not logged("build", "--build-arg", f"TOOLS={packages}", "-t", tag, "-f", BOX / "Basefile", BOX):
+            setup_failed()
+    return tag
+
+
 def ensure_image(tools=(), update=False):
     if not shutil.which("podman"):
         die("Podman is needed. Install it with your package manager, for example:\n"
@@ -404,24 +431,22 @@ def ensure_image(tools=(), update=False):
         CONFIG.mkdir(parents=True, exist_ok=True, mode=0o700)
         stamp_file.write_text(datetime.datetime.now().isoformat(timespec="seconds"))
     stamp = stamp_file.read_text().strip() if stamp_file.exists() else ""
+    versions = json.loads((BOX / "versions.json").read_text())
+    claude = "latest" if stamp else versions["claude"]  # the tested version, until you run update
     tools = sorted(tools)
-    content = b"".join((BOX / f).read_bytes() for f in ("Containerfile", "proxy.py", "need"))
+    content = b"".join((BOX / f).read_bytes() for f in ("Basefile", "Containerfile", "versions.json", "proxy.py", "need"))
     digest = hashlib.sha256(content + repr((tools, stamp)).encode()).hexdigest()[:12]
     tag = f"localhost/tattlebox:{digest}"
     if podman("image", "exists", tag, check=False).returncode:
         extra = " with " + " and ".join(tools) if tools else ""
-        say(f"setting up the box{extra}. This happens once and can take several minutes...")
-        packages = " ".join(TOOLS[tool][1] for tool in tools)
-        log = STATE / "build.log"
+        say(f"setting up the box{extra}. This happens once and can take a few minutes...")
         STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with open(log, "w") as handle:
-            result = subprocess.run(
-                ["podman", "build", *(["--pull=newer"] if update else []), "--label",
-                 "tattlebox.tools=" + ",".join(tools), "--build-arg", f"TOOLS={packages}", "--build-arg", f"UPDATED={stamp}", "-t", tag, "-f",
-                 str(BOX / "Containerfile"), str(BOX)], stdout=handle, stderr=subprocess.STDOUT)
-        if result.returncode:
-            tail = "\n".join(log.read_text(errors="replace").splitlines()[-8:])
-            die(f"setup failed. Check your connection and run the same command again.\n{tail}\nFull log: {log}")
+        (STATE / "build.log").write_text("")
+        base = ensure_base(tools, versions)
+        if not logged("build", "--label", "tattlebox.tools=" + ",".join(tools), "--build-arg", f"BASE={base}",
+                      "--build-arg", f"CLAUDE={claude}", "--build-arg", f"UPDATED={stamp}", "-t", tag,
+                      "-f", BOX / "Containerfile", BOX):
+            setup_failed()
     return tag
 
 

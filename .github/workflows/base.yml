@@ -1,0 +1,54 @@
+name: base
+# Publishes the base image. It contains Fedora packages only, not Claude Code.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [box/Basefile, .github/workflows/base.yml]
+permissions:
+  contents: read
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/tattlebox-base
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        tools: ["", kicad]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    permissions: {contents: read, packages: write}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and push
+        env:
+          TOKEN: ${{ github.token }}
+          TOOLS: ${{ matrix.tools }}
+          TAG: ${{ matrix.tools || 'plain' }}-${{ github.run_id }}-${{ runner.arch }}
+        run: |
+          echo "$TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          podman build --build-arg "TOOLS=$TOOLS" -t "$IMAGE:$TAG" -f box/Basefile box
+          podman push "$IMAGE:$TAG"
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        kind: [plain, kicad]
+    permissions: {contents: read, packages: write, id-token: write, attestations: write}
+    steps:
+      - name: Join both processor types under one address
+        id: join
+        env:
+          TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.kind }}-${{ github.run_id }}
+        run: |
+          echo "$TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          podman manifest create joined "docker://$IMAGE:$TAG-X64" "docker://$IMAGE:$TAG-ARM64"
+          podman manifest push --all --digestfile digest joined "docker://$IMAGE:$TAG"
+          echo "digest=$(cat digest)" >> "$GITHUB_OUTPUT"
+          echo "${{ matrix.kind }} $IMAGE@$(cat digest)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.join.outputs.digest }}
