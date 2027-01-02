@@ -1,8 +1,8 @@
 {
-  "released": "2026-12-30",
+  "released": "2027-01-02",
   "claude": "2.1.358",
   "base": {
-    "": "ghcr.io/tonysingh7/tattlebox-base@sha256:82f853dc0e5183431988da49ec7807cd22b02aff7863847f6de97568c8a78f09",
-    "kicad": "ghcr.io/tonysingh7/tattlebox-base@sha256:4612321c912adef3c33f8f821533e1a15e852ca42f3deb281ab5089c66c4ed82"
+    "": "ghcr.io/tonysingh7/tattlebox-base@sha256:503cfaba6b7c438af703b5c3c2f5d1a103f34ef3393a05c5795e4406524cc475",
+    "kicad": "ghcr.io/tonysingh7/tattlebox-base@sha256:4fc0d33f729db9fcd05c2c1ab6f546aba50448bbf68462dc00060ecac306c4dd"
   }
 }
